@@ -121,7 +121,7 @@ def make_ranges(m30):
     for day, bars in by_day.items():
         bars = sorted(bars, key=lambda x: x["dt"])
         # Seven hours contains fourteen complete 30-minute bars.
-        if len(bars) >= MIN_RANGE_BARS
+        if len(bars) >= MIN_RANGE_BARS:
             ranges[day] = (max(x["high"] for x in bars),
                            min(x["low"] for x in bars))
     return ranges
