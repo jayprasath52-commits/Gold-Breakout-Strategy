@@ -1,0 +1,819 @@
+//+------------------------------------------------------------------+
+//| Gold Breakout ATR Trail                                          |
+//| Overnight range breakout on gold, one trade per day.             |
+//|  Range : high/low between Range Start and Range End (server time)|
+//|  Entry : buy at range high / sell at range low (first touch wins)|
+//|  Stop  : % of entry (default 1%) or opposite range boundary      |
+//|  Manage: breakeven at +1R, ATR trail (1.5x) after +1R            |
+//|  Exit  : stop / breakeven / trail, or forced close at Close Hour |
+//|  Size  : fixed lots (default 0.2)                                |
+//| Run on the M15 chart of your broker's gold symbol (e.g. XAUUSD). |
+//| Bar logic runs on bar close, entries trigger on ticks.           |
+//+------------------------------------------------------------------+
+#property copyright "Gold Breakout ATR Trail"
+#property version   "1.00"
+#property description "Overnight range breakout on gold with breakeven and ATR trailing stop."
+
+#include <Trade/Trade.mqh>
+
+enum ENUM_SL_MODE
+{
+   SL_PCT   = 0,   // % of entry
+   SL_RANGE = 1    // Range boundary
+};
+
+enum ENUM_PERIOD_SEL
+{
+   PER_TODAY     = 0,  // Today
+   PER_YESTERDAY = 1,  // Yesterday
+   PER_1W        = 2,  // 1 Week
+   PER_1M        = 3,  // 1 Month
+   PER_3M        = 4,  // 3 Months
+   PER_6M        = 5,  // 6 Months
+   PER_1Y        = 6,  // 1 Year
+   PER_ALL       = 7   // All Time
+};
+
+//--- inputs
+input group "Main (server time of your broker)"
+input int             InpRangeStart  = 0;        // Range Start Hour
+input int             InpRangeEnd    = 7;        // Range End / Trading Start Hour
+input int             InpCloseHour   = 20;       // Close All Positions Hour
+
+input group "Exit logic"
+input ENUM_SL_MODE    InpSlMode      = SL_PCT;   // SL Mode
+input double          InpSlPct       = 1.0;      // SL, % of entry
+input bool            InpBeOn        = true;     // Breakeven On
+input double          InpBeTrigR     = 1.0;      // Breakeven Trigger (R)
+input bool            InpTrailOn     = true;     // ATR Trailing On
+input double          InpTrailStartR = 1.0;      // Trail Start (R)
+input int             InpAtrLen      = 14;       // ATR Length
+input double          InpAtrMult     = 1.5;      // ATR Multiplier
+
+input group "Size & risk"
+input double          InpLots        = 0.2;      // Lot Size
+input double          InpRiskWarn    = 2.0;      // Risk warning, % of equity
+input int             InpSlippage    = 50;       // Max deviation (points)
+input long            InpMagic       = 20261123; // Magic number
+
+input group "Display"
+input bool            InpShowLevels  = true;     // Show levels and labels (live / visual tester)
+input bool            InpShowDash    = true;     // Show dashboard (live / visual tester)
+input ENUM_PERIOD_SEL InpPeriod      = PER_1M;   // Backtest period shown
+
+//--- globals
+CTrade   trade;
+int      g_atrH        = INVALID_HANDLE;
+bool     g_hoursOk     = true;
+bool     g_draw        = true;
+
+// range state
+int      g_dayKey      = 0;
+int      g_prevDayKey  = 0;
+int      g_tradedDay   = 0;
+int      g_planDay     = 0;
+datetime g_lastUpd     = 0;
+datetime g_prevDayTime = 0;
+datetime g_startTime   = 0;
+double   g_hi          = 0.0;
+double   g_lo          = 0.0;
+bool     g_rangeSet    = false;
+
+// trade state
+bool     g_hadPos      = false;
+bool     g_stateInit   = false;
+bool     g_pendingInit = false;
+bool     g_timeExit    = false;
+ulong    g_ticket      = 0;
+ulong    g_posId       = 0;
+bool     g_isLong      = true;
+double   g_entry       = 0.0;
+double   g_sl          = 0.0;
+double   g_risk        = 0.0;   // initial stop distance (1R) in price
+double   g_best        = 0.0;
+double   g_lots        = 0.0;
+int      g_tag         = 0;     // 0 = SL, 1 = breakeven, 2 = trail
+
+datetime g_lastBar     = 0;
+datetime g_failBar     = 0;
+string   g_statsText   = "";
+
+// closed trades (rebuilt from history)
+ulong    g_pid[];
+double   g_pnet[];
+datetime g_pexit[];
+bool     g_pclosed[];
+
+struct SStats
+{
+   int    n;
+   int    w;
+   int    l;
+   double gw;
+   double gl;
+   double net;
+   double dd;
+};
+
+//+------------------------------------------------------------------+
+//| Helpers                                                          |
+//+------------------------------------------------------------------+
+int HourOf(datetime t)
+{
+   MqlDateTime dt;
+   TimeToStruct(t, dt);
+   return dt.hour;
+}
+
+int DayKey(datetime t)
+{
+   MqlDateTime dt;
+   TimeToStruct(t, dt);
+   return dt.year * 10000 + dt.mon * 100 + dt.day;
+}
+
+string FmtDate(datetime t)
+{
+   string months[12] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+   MqlDateTime dt;
+   TimeToStruct(t, dt);
+   return months[dt.mon - 1] + " " + StringFormat("%02d", dt.day) + " " + IntegerToString(dt.year);
+}
+
+string Price(double x)  { return DoubleToString(x, _Digits); }
+string Signed(double x) { return (x > 0 ? "+" : "") + DoubleToString(x, 2); }
+string Cur()            { return AccountInfoString(ACCOUNT_CURRENCY); }
+string GV(string k)     { return "GBO_" + IntegerToString(InpMagic) + "_" + k; }
+
+string TagName()
+{
+   if(g_tag == 1) return "BE";
+   if(g_tag == 2) return "Trail";
+   return "SL";
+}
+
+string PeriodName()
+{
+   switch(InpPeriod)
+   {
+      case PER_TODAY:     return "Today";
+      case PER_YESTERDAY: return "Yesterday";
+      case PER_1W:        return "1 Week";
+      case PER_1M:        return "1 Month";
+      case PER_3M:        return "3 Months";
+      case PER_6M:        return "6 Months";
+      case PER_1Y:        return "1 Year";
+   }
+   return "All Time";
+}
+
+double GetAtr(int shift)
+{
+   if(g_atrH == INVALID_HANDLE) return 0.0;
+   double b[1];
+   if(CopyBuffer(g_atrH, 0, shift, 1, b) != 1) return 0.0;
+   return b[0];
+}
+
+double LabelOffset()
+{
+   double a = GetAtr(1);
+   return (a > 0.0) ? a * 0.3 : 100.0 * _Point;
+}
+
+double MoneyFromDist(double dist, double lots)
+{
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(ts <= 0.0) return 0.0;
+   return dist / ts * tv * lots;
+}
+
+double NormVol()
+{
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double mn   = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double mx   = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   if(step <= 0.0) step = 0.01;
+   double v = MathFloor(InpLots / step + 1e-9) * step;
+   v = MathMax(mn, MathMin(mx, v));
+   return NormalizeDouble(v, 2);
+}
+
+// Stop for a trade at the given entry price
+double SlFor(bool isLong, double entry)
+{
+   if(InpSlMode == SL_PCT)
+   {
+      double x = isLong ? entry * (1.0 - InpSlPct / 100.0) : entry * (1.0 + InpSlPct / 100.0);
+      return NormalizeDouble(x, _Digits);
+   }
+   return isLong ? g_lo : g_hi;
+}
+
+bool SelectMyPosition()
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      g_ticket = tk;
+      return true;
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Chart objects (labels always sit above the bars)                 |
+//+------------------------------------------------------------------+
+void Seg(string n, datetime t1, datetime t2, double price, color c, int w, ENUM_LINE_STYLE st)
+{
+   if(!g_draw) return;
+   if(ObjectFind(0, n) >= 0) ObjectDelete(0, n);
+   ObjectCreate(0, n, OBJ_TREND, 0, t1, price, t2, price);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, w);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+}
+
+void Txt(string n, datetime t, double price, string text, color c)
+{
+   if(!g_draw) return;
+   if(ObjectFind(0, n) >= 0) ObjectDelete(0, n);
+   ObjectCreate(0, n, OBJ_TEXT, 0, t, price);
+   ObjectSetString(0, n, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 8);
+   ObjectSetInteger(0, n, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+}
+
+//+------------------------------------------------------------------+
+//| Range                                                            |
+//+------------------------------------------------------------------+
+void UpdateRange(datetime t, double hi, double lo)
+{
+   int key = DayKey(t);
+   if(key != g_dayKey)
+   {
+      if(g_dayKey != 0)
+      {
+         g_prevDayKey  = g_dayKey;
+         g_prevDayTime = g_lastUpd;
+      }
+      g_dayKey   = key;
+      g_hi       = 0.0;
+      g_lo       = 0.0;
+      g_rangeSet = false;
+   }
+   int h = HourOf(t);
+   if(h >= InpRangeStart && h < InpRangeEnd)
+   {
+      if(!g_rangeSet)
+      {
+         g_hi = hi;
+         g_lo = lo;
+         g_rangeSet = true;
+      }
+      else
+      {
+         g_hi = MathMax(g_hi, hi);
+         g_lo = MathMin(g_lo, lo);
+      }
+   }
+   g_lastUpd = t;
+}
+
+// True when a breakout can be taken on the current bar
+bool Armed(datetime t0)
+{
+   if(!g_hoursOk || !g_rangeSet || g_hi <= g_lo) return false;
+   if(DayKey(t0) != g_dayKey) return false;
+   int h = HourOf(t0);
+   if(h < InpRangeEnd || h >= InpCloseHour) return false;
+   if(g_tradedDay == g_dayKey) return false;
+   return true;
+}
+
+void DrawPlan(datetime t0)
+{
+   g_planDay = g_dayKey;
+   if(!g_draw || !InpShowLevels) return;
+   MqlDateTime dt;
+   TimeToStruct(t0, dt);
+   datetime tsExit = t0 - (dt.hour * 3600 + dt.min * 60 + dt.sec) + InpCloseHour * 3600;
+   double slL = SlFor(true,  g_hi);
+   double slS = SlFor(false, g_lo);
+   string p = "GBO_" + IntegerToString(g_dayKey) + "_";
+   Seg(p + "BUY",    t0, tsExit, g_hi, clrLime,   2, STYLE_SOLID);
+   Seg(p + "BUYSL",  t0, tsExit, slL,  clrOrange, 1, STYLE_DASH);
+   Seg(p + "SELL",   t0, tsExit, g_lo, clrTomato, 2, STYLE_SOLID);
+   Seg(p + "SELLSL", t0, tsExit, slS,  clrOrange, 1, STYLE_DASH);
+   if(ObjectFind(0, p + "EXIT") >= 0) ObjectDelete(0, p + "EXIT");
+   ObjectCreate(0, p + "EXIT", OBJ_VLINE, 0, tsExit, 0);
+   ObjectSetInteger(0, p + "EXIT", OBJPROP_COLOR, clrGray);
+   ObjectSetInteger(0, p + "EXIT", OBJPROP_STYLE, STYLE_DOT);
+   ObjectSetInteger(0, p + "EXIT", OBJPROP_SELECTABLE, false);
+   string txt = "PLAN  Buy " + Price(g_hi) + " SL " + Price(slL) +
+                " | Sell " + Price(g_lo) + " SL " + Price(slS) +
+                " | Exit " + IntegerToString(InpCloseHour) + ":00";
+   Txt(p + "PLAN", t0, iHigh(_Symbol, _Period, 0) + LabelOffset(), txt, clrDodgerBlue);
+}
+
+//+------------------------------------------------------------------+
+//| Trade state                                                      |
+//+------------------------------------------------------------------+
+void SaveState()
+{
+   GlobalVariableSet(GV("risk"), g_risk);
+   GlobalVariableSet(GV("best"), g_best);
+   GlobalVariableSet(GV("sl"),   g_sl);
+   GlobalVariableSet(GV("tag"),  g_tag);
+   GlobalVariableSet(GV("pend"), g_pendingInit ? 1.0 : 0.0);
+}
+
+void ClearState()
+{
+   GlobalVariableDel(GV("risk"));
+   GlobalVariableDel(GV("best"));
+   GlobalVariableDel(GV("sl"));
+   GlobalVariableDel(GV("tag"));
+   GlobalVariableDel(GV("pend"));
+}
+
+// Called right after a position opens: re-sets the stop from the actual fill price
+void InitTradeState()
+{
+   if(!PositionSelectByTicket(g_ticket)) return;
+   g_isLong = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+   g_entry  = PositionGetDouble(POSITION_PRICE_OPEN);
+   g_posId  = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+   g_lots   = PositionGetDouble(POSITION_VOLUME);
+   double sl = SlFor(g_isLong, g_entry);
+   g_sl      = sl;
+   g_risk    = MathAbs(g_entry - sl);
+   g_best    = g_entry;
+   g_tag     = 0;
+   g_pendingInit = true;
+   g_timeExit    = false;
+   g_stateInit   = true;
+   if(MathAbs(PositionGetDouble(POSITION_SL) - sl) > _Point / 2.0)
+      trade.PositionModify(g_ticket, sl, 0.0);
+   SaveState();
+
+   if(g_draw && InpShowLevels)
+   {
+      datetime t0 = iTime(_Symbol, _Period, 0);
+      string p = "GBO_" + IntegerToString(g_dayKey) + "_";
+      if(g_isLong)
+      {
+         ObjectDelete(0, p + "SELL");
+         ObjectDelete(0, p + "SELLSL");
+      }
+      else
+      {
+         ObjectDelete(0, p + "BUY");
+         ObjectDelete(0, p + "BUYSL");
+      }
+      double rm = MoneyFromDist(g_risk, g_lots);
+      string txt = (g_isLong ? "ENTRY LONG " : "ENTRY SHORT ") + Price(g_entry) +
+                   " | SL " + Price(g_sl) + " (" + DoubleToString(g_risk / g_entry * 100.0, 2) + "%)" +
+                   " | Risk " + DoubleToString(rm, 2) + " " + Cur();
+      Txt("GBO_ENT_" + IntegerToString((long)t0), t0, iHigh(_Symbol, _Period, 0) + LabelOffset(), txt,
+          g_isLong ? clrLime : clrTomato);
+   }
+}
+
+void RestoreState()
+{
+   if(!SelectMyPosition()) return;
+   g_hadPos = true;
+   if(GlobalVariableCheck(GV("risk")))
+   {
+      g_isLong = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      g_entry  = PositionGetDouble(POSITION_PRICE_OPEN);
+      g_posId  = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      g_lots   = PositionGetDouble(POSITION_VOLUME);
+      g_risk   = GlobalVariableGet(GV("risk"));
+      g_best   = GlobalVariableGet(GV("best"));
+      g_sl     = GlobalVariableGet(GV("sl"));
+      g_tag    = (int)GlobalVariableGet(GV("tag"));
+      g_pendingInit = (GlobalVariableGet(GV("pend")) > 0.5);
+      g_stateInit   = true;
+   }
+   else
+      InitTradeState();
+}
+
+// Moves the stop; closes at market if price is already beyond the new level
+void ApplySl(double newSl, int tag)
+{
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double minDist = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+
+   if((g_isLong && newSl >= bid) || (!g_isLong && newSl <= ask))
+   {
+      g_sl  = newSl;
+      g_tag = tag;
+      SaveState();
+      trade.PositionClose(g_ticket);
+      return;
+   }
+   if(g_isLong && bid - newSl < minDist) return;
+   if(!g_isLong && newSl - ask < minDist) return;
+   if(trade.PositionModify(g_ticket, newSl, 0.0))
+   {
+      g_sl  = newSl;
+      g_tag = tag;
+      SaveState();
+   }
+}
+
+// Runs on each new bar (bar-close logic, like the Pine script)
+void ManageTrade()
+{
+   double hi  = iHigh(_Symbol, _Period, 1);
+   double lo  = iLow(_Symbol, _Period, 1);
+   double atr = GetAtr(1);
+   if(g_isLong) g_best = MathMax(g_best, hi);
+   else         g_best = MathMin(g_best, lo);
+   double fav = g_isLong ? g_best - g_entry : g_entry - g_best;
+
+   double newSl = g_sl;
+   int    tag   = g_tag;
+   if(InpBeOn && g_risk > 0.0 && fav >= InpBeTrigR * g_risk)
+   {
+      double be = g_entry;
+      if(g_isLong ? be > newSl : be < newSl)
+      {
+         newSl = be;
+         tag   = 1;
+      }
+   }
+   if(InpTrailOn && g_risk > 0.0 && atr > 0.0 && fav >= InpTrailStartR * g_risk)
+   {
+      double tr = g_isLong ? g_best - atr * InpAtrMult : g_best + atr * InpAtrMult;
+      if(g_isLong ? tr > newSl : tr < newSl)
+      {
+         newSl = tr;
+         tag   = 2;
+      }
+   }
+   newSl = NormalizeDouble(newSl, _Digits);
+   if(MathAbs(newSl - g_sl) > _Point / 2.0)
+      ApplySl(newSl, tag);
+   SaveState();
+
+   if(g_draw && InpShowLevels)
+   {
+      datetime t1 = iTime(_Symbol, _Period, 1);
+      datetime t0 = iTime(_Symbol, _Period, 0);
+      Seg("GBO_SL_" + IntegerToString((long)t1), t1, t0, g_sl, clrOrange, 2, STYLE_SOLID);
+   }
+}
+
+void OnPositionClosed()
+{
+   double net = 0.0, exitPx = 0.0;
+   if(HistorySelectByPosition(g_posId))
+   {
+      int n = HistoryDealsTotal();
+      for(int i = 0; i < n; i++)
+      {
+         ulong tk = HistoryDealGetTicket(i);
+         net += HistoryDealGetDouble(tk, DEAL_PROFIT) + HistoryDealGetDouble(tk, DEAL_COMMISSION) +
+                HistoryDealGetDouble(tk, DEAL_SWAP) + HistoryDealGetDouble(tk, DEAL_FEE);
+         long en = HistoryDealGetInteger(tk, DEAL_ENTRY);
+         if(en == DEAL_ENTRY_OUT || en == DEAL_ENTRY_INOUT || en == DEAL_ENTRY_OUT_BY)
+            exitPx = HistoryDealGetDouble(tk, DEAL_PRICE);
+      }
+   }
+   if(g_draw && InpShowLevels)
+   {
+      double rm = MoneyFromDist(g_risk, g_lots);
+      string rStr = rm > 0.0 ? " | " + Signed(net / rm) + "R" : "";
+      string why  = g_timeExit ? "time exit " + IntegerToString(InpCloseHour) + ":00" :
+                    (g_tag == 1 ? "breakeven stop" : (g_tag == 2 ? "ATR trail" : "stop-loss"));
+      string txt  = (net >= 0.0 ? "WIN " : "LOSS ") + Signed(net) + " " + Cur() + rStr +
+                    " | Exit " + Price(exitPx) + " | " + why;
+      datetime t0 = iTime(_Symbol, _Period, 0);
+      Txt("GBO_EXIT_" + IntegerToString((long)t0), t0, iHigh(_Symbol, _Period, 0) + LabelOffset(), txt,
+          net >= 0.0 ? clrLime : clrTomato);
+   }
+   g_stateInit   = false;
+   g_pendingInit = false;
+   g_timeExit    = false;
+   ClearState();
+}
+
+//+------------------------------------------------------------------+
+//| Entry                                                            |
+//+------------------------------------------------------------------+
+void TryEntry()
+{
+   datetime t0 = iTime(_Symbol, _Period, 0);
+   if(!Armed(t0)) return;
+   if(g_failBar == t0) return;
+
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   bool buy  = (ask >= g_hi);
+   bool sell = (bid <= g_lo);
+   if(!buy && !sell) return;
+
+   double vol = NormVol();
+   bool ok = false;
+   if(buy)
+      ok = trade.Buy(vol, _Symbol, 0.0, SlFor(true, ask), 0.0, "RB long");
+   else
+      ok = trade.Sell(vol, _Symbol, 0.0, SlFor(false, bid), 0.0, "RB short");
+
+   if(ok && SelectMyPosition())
+   {
+      g_tradedDay = g_dayKey;
+      g_hadPos    = true;
+      InitTradeState();
+   }
+   else
+   {
+      g_failBar = t0;
+      Print("Entry failed: ", trade.ResultRetcode(), " ", trade.ResultRetcodeDescription());
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Statistics from deal history                                     |
+//+------------------------------------------------------------------+
+void CollectTrades()
+{
+   ArrayResize(g_pid, 0);
+   ArrayResize(g_pnet, 0);
+   ArrayResize(g_pexit, 0);
+   ArrayResize(g_pclosed, 0);
+   if(!HistorySelect(0, TimeCurrent() + 86400)) return;
+   int total = HistoryDealsTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong tk = HistoryDealGetTicket(i);
+      if(tk == 0) continue;
+      if(HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
+      if(HistoryDealGetString(tk, DEAL_SYMBOL) != _Symbol) continue;
+      long type = HistoryDealGetInteger(tk, DEAL_TYPE);
+      if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+
+      ulong pid = (ulong)HistoryDealGetInteger(tk, DEAL_POSITION_ID);
+      double net = HistoryDealGetDouble(tk, DEAL_PROFIT) + HistoryDealGetDouble(tk, DEAL_COMMISSION) +
+                   HistoryDealGetDouble(tk, DEAL_SWAP) + HistoryDealGetDouble(tk, DEAL_FEE);
+      int idx = -1;
+      int cnt = ArraySize(g_pid);
+      for(int j = cnt - 1; j >= 0; j--)
+         if(g_pid[j] == pid) { idx = j; break; }
+      if(idx < 0)
+      {
+         idx = cnt;
+         ArrayResize(g_pid, cnt + 1);
+         ArrayResize(g_pnet, cnt + 1);
+         ArrayResize(g_pexit, cnt + 1);
+         ArrayResize(g_pclosed, cnt + 1);
+         g_pid[idx]    = pid;
+         g_pnet[idx]   = 0.0;
+         g_pexit[idx]  = 0;
+         g_pclosed[idx] = false;
+      }
+      g_pnet[idx] += net;
+      long en = HistoryDealGetInteger(tk, DEAL_ENTRY);
+      if(en == DEAL_ENTRY_OUT || en == DEAL_ENTRY_INOUT || en == DEAL_ENTRY_OUT_BY)
+      {
+         g_pexit[idx]   = (datetime)HistoryDealGetInteger(tk, DEAL_TIME);
+         g_pclosed[idx] = true;
+      }
+   }
+}
+
+// mode 1: trades closed on broker day dayK. mode 0: trades closed at or after cutoff
+void CalcStats(int mode, datetime cutoff, int dayK, SStats &s)
+{
+   s.n = 0; s.w = 0; s.l = 0; s.gw = 0.0; s.gl = 0.0; s.net = 0.0; s.dd = 0.0;
+   double cum = 0.0, peak = 0.0;
+   int cnt = ArraySize(g_pid);
+   for(int i = 0; i < cnt; i++)
+   {
+      if(!g_pclosed[i]) continue;
+      bool inWin = (mode == 1) ? (DayKey(g_pexit[i]) == dayK) : (g_pexit[i] >= cutoff);
+      if(!inWin) continue;
+      double p = g_pnet[i];
+      s.n++;
+      s.net += p;
+      cum   += p;
+      peak   = MathMax(peak, cum);
+      s.dd   = MathMax(s.dd, peak - cum);
+      if(p > 0.0)      { s.w++; s.gw += p; }
+      else if(p < 0.0) { s.l++; s.gl += -p; }
+   }
+}
+
+string DayLine(string name, SStats &s)
+{
+   return "  " + name + ": " + IntegerToString(s.n) + " trades | " + IntegerToString(s.w) + "W / " +
+          IntegerToString(s.l) + "L | " + Signed(s.net) + "\n";
+}
+
+string BuildStats()
+{
+   CollectTrades();
+   datetime now = TimeCurrent();
+   SStats t, y, p;
+   CalcStats(1, 0, DayKey(now), t);
+   CalcStats(1, 0, g_prevDayKey, y);
+
+   int mode = 0, dayK = 0;
+   datetime cutoff = 0, from = g_startTime, to = now;
+   switch(InpPeriod)
+   {
+      case PER_TODAY:     mode = 1; dayK = DayKey(now); from = now; to = now; break;
+      case PER_YESTERDAY: mode = 1; dayK = g_prevDayKey; from = (g_prevDayTime > 0 ? g_prevDayTime : now); to = from; break;
+      case PER_1W:        cutoff = now - 7 * 86400;   from = MathMax(cutoff, g_startTime); break;
+      case PER_1M:        cutoff = now - 30 * 86400;  from = MathMax(cutoff, g_startTime); break;
+      case PER_3M:        cutoff = now - 90 * 86400;  from = MathMax(cutoff, g_startTime); break;
+      case PER_6M:        cutoff = now - 180 * 86400; from = MathMax(cutoff, g_startTime); break;
+      case PER_1Y:        cutoff = now - 365 * 86400; from = MathMax(cutoff, g_startTime); break;
+      default:            cutoff = 0; from = g_startTime; break;
+   }
+   CalcStats(mode, cutoff, dayK, p);
+
+   double winRate = (p.n > 0) ? 100.0 * p.w / p.n : 0.0;
+   double pf      = (p.gl > 0.0) ? p.gw / p.gl : 0.0;
+   double pct     = p.net / AccountInfoDouble(ACCOUNT_BALANCE) * 100.0;
+
+   string s = "TODAY / YESTERDAY\n";
+   s += DayLine("Today", t);
+   s += DayLine("Yesterday", y);
+   s += "BACKTEST | " + PeriodName() + "\n";
+   s += "  Dates: " + FmtDate(from) + " to " + FmtDate(to) + "\n";
+   s += "  Trades (W / L): " + IntegerToString(p.n) + " (" + IntegerToString(p.w) + " / " + IntegerToString(p.l) + ")\n";
+   s += "  Win rate: " + (p.n > 0 ? DoubleToString(winRate, 1) + "%" : "-") + "\n";
+   s += "  Net profit: " + Signed(p.net) + " " + Cur() + " (balance change " + Signed(pct) + "%)\n";
+   s += "  Profit factor: " + (pf > 0.0 ? DoubleToString(pf, 2) : "-") + "\n";
+   s += "  Max drawdown: " + DoubleToString(p.dd, 2) + " " + Cur() + "\n";
+   return s;
+}
+
+//+------------------------------------------------------------------+
+//| Dashboard                                                        |
+//+------------------------------------------------------------------+
+string BuildLive(bool has)
+{
+   datetime t0 = iTime(_Symbol, _Period, 0);
+   int h = HourOf(t0);
+   string status;
+   if(!g_hoursOk)                                   status = "Disabled (check hours)";
+   else if(has)                                     status = g_isLong ? "LONG" : "SHORT";
+   else if(h >= InpRangeStart && h < InpRangeEnd)   status = "Building range";
+   else if(g_tradedDay == g_dayKey)                 status = "Done today";
+   else if(Armed(t0))                               status = "Waiting breakout";
+   else                                             status = "Outside session";
+
+   string lvl = "-";
+   if(has && g_stateInit)  lvl = Price(g_entry) + " / " + Price(g_sl) + " (" + TagName() + ")";
+   else if(g_rangeSet)     lvl = "Buy " + Price(g_hi) + " | Sell " + Price(g_lo);
+
+   string pnl = "-";
+   if(has && g_stateInit && PositionSelectByTicket(g_ticket))
+   {
+      double p  = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      double rm = MoneyFromDist(g_risk, g_lots);
+      pnl = Signed(p) + " " + Cur() + (rm > 0.0 ? " | " + Signed(p / rm) + "R" : "");
+   }
+
+   string plan = "-";
+   if(g_rangeSet && g_hi > g_lo)
+   {
+      double dist = MathMax(g_hi - SlFor(true, g_hi), SlFor(false, g_lo) - g_lo);
+      double rm   = MoneyFromDist(dist, NormVol());
+      double eq   = AccountInfoDouble(ACCOUNT_EQUITY);
+      double pc   = eq > 0.0 ? rm / eq * 100.0 : 0.0;
+      plan = DoubleToString(rm, 2) + " " + Cur() + " (" + DoubleToString(pc, 2) + "%)" +
+             (pc > InpRiskWarn ? "  << ABOVE LIMIT" : "");
+   }
+
+   string s = "GOLD BREAKOUT ATR TRAIL | " + _Symbol + " | " + DoubleToString(InpLots, 2) + " lot\n";
+   s += "LIVE\n";
+   s += "  Status: " + status + "\n";
+   s += "  Entry / SL: " + lvl + "\n";
+   s += "  Live P&L: " + pnl + "\n";
+   s += "  Planned risk: " + plan + "\n";
+   return s;
+}
+
+//+------------------------------------------------------------------+
+//| Events                                                           |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   g_hoursOk = (InpRangeStart < InpRangeEnd && InpRangeEnd < InpCloseHour);
+   if(!g_hoursOk)
+      Print("Hours must satisfy: Range Start < Range End < Close Hour. Trading is disabled.");
+
+   g_draw = (!MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_VISUAL_MODE));
+
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints(InpSlippage);
+   trade.SetTypeFillingBySymbol(_Symbol);
+
+   g_atrH = iATR(_Symbol, _Period, InpAtrLen);
+   if(g_atrH == INVALID_HANDLE)
+      Print("Could not create the ATR indicator. The trail will not work.");
+
+   g_startTime = MQLInfoInteger(MQL_TESTER) ? 0 : (datetime)SeriesInfoInteger(_Symbol, _Period, SERIES_FIRSTDATE);
+
+   // Rebuild today's range from history (matters when attaching mid-day)
+   MqlRates r[];
+   int n = CopyRates(_Symbol, _Period, 1, 400, r);
+   for(int i = 0; i < n; i++)
+      UpdateRange(r[i].time, r[i].high, r[i].low);
+
+   // Do not trade a second time today if a trade already exists in today's history
+   if(!MQLInfoInteger(MQL_TESTER))
+   {
+      datetime now = TimeCurrent();
+      MqlDateTime dt;
+      TimeToStruct(now, dt);
+      datetime dayStart = now - (dt.hour * 3600 + dt.min * 60 + dt.sec);
+      if(HistorySelect(dayStart, now + 86400))
+      {
+         int total = HistoryDealsTotal();
+         for(int i = 0; i < total; i++)
+         {
+            ulong tk = HistoryDealGetTicket(i);
+            if(HistoryDealGetInteger(tk, DEAL_MAGIC) == InpMagic && HistoryDealGetString(tk, DEAL_SYMBOL) == _Symbol)
+               g_tradedDay = DayKey(now);
+         }
+      }
+   }
+
+   RestoreState();
+   return INIT_SUCCEEDED;
+}
+
+void OnDeinit(const int reason)
+{
+   if(MQLInfoInteger(MQL_TESTER))
+   {
+      Print("Backtest summary\n", BuildStats());
+   }
+   else
+   {
+      ObjectsDeleteAll(0, "GBO_");
+      Comment("");
+   }
+   if(g_atrH != INVALID_HANDLE) IndicatorRelease(g_atrH);
+}
+
+void OnTick()
+{
+   if(g_startTime == 0) g_startTime = TimeCurrent();
+
+   bool has = SelectMyPosition();
+   if(g_hadPos && !has && g_stateInit) OnPositionClosed();
+   g_hadPos = has;
+
+   datetime t0 = iTime(_Symbol, _Period, 0);
+   if(t0 != g_lastBar)
+   {
+      g_lastBar = t0;
+      UpdateRange(iTime(_Symbol, _Period, 1), iHigh(_Symbol, _Period, 1), iLow(_Symbol, _Period, 1));
+      int h0 = HourOf(t0);
+
+      if(has && g_stateInit)
+      {
+         if(h0 >= InpCloseHour || h0 < InpRangeEnd)
+         {
+            g_timeExit = true;
+            trade.PositionClose(g_ticket);
+         }
+         else if(g_pendingInit)
+         {
+            g_best = iClose(_Symbol, _Period, 1);
+            g_pendingInit = false;
+            SaveState();
+         }
+         else
+            ManageTrade();
+      }
+      else if(!has && Armed(t0) && g_planDay != g_dayKey)
+         DrawPlan(t0);
+
+      if(g_draw && InpShowDash) g_statsText = BuildStats();
+   }
+
+   if(!has) TryEntry();
+
+   if(g_draw && InpShowDash)
+      Comment(BuildLive(has || g_hadPos) + g_statsText);
+}
+//+------------------------------------------------------------------+
