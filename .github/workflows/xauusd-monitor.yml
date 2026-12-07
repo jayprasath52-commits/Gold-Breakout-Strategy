@@ -83,7 +83,7 @@ jobs:
           ATR_PERIOD: "14"
           ATR_MULTIPLIER: "1.5"
           TRAIL_START_R: "1.0"
-          LOT_SIZE: "0.20"
+          LOT_SIZE: "0.06"
           CONTRACT_OZ_PER_LOT: "100"
           PNL_NOTIFY_MINUTES: "5"
           QUOTE_MAX_AGE_SECONDS: "90"
