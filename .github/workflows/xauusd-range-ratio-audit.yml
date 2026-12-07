@@ -1,0 +1,29 @@
+name: XAUUSD opening-range ratio audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/xauusd-range-ratio-audit.yml"
+      - "audit_range_ratio.py"
+      - "backtest_m15_regime_filter.py"
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Audit opening-range ATR ratios
+        run: python audit_range_ratio.py
+      - name: Upload daily ratio diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-opening-range-ratio-audit
+          path: range-ratio-diagnostics/
+          if-no-files-found: error
+          retention-days: 90
