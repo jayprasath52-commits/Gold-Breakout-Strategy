@@ -1,0 +1,30 @@
+name: XAUUSD 20-year backtest
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "backtest.py"
+      - ".github/workflows/xauusd-backtest.yml"
+permissions:
+  contents: read
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run 2006-2025 backtest
+        run: python backtest.py
+      - name: Upload backtest reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-backtest-2006-2025
+          path: backtest-results/
+          if-no-files-found: error
+          retention-days: 90
