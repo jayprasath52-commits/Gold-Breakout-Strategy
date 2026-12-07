@@ -1,4 +1,4 @@
-name: XAUUSD M15 corrected-session H1 EMA investigation
+name: XAUUSD M15 corrected-session H1 EMA investigation (research)
 on:
   workflow_dispatch:
   push:
