@@ -1,0 +1,60 @@
+name: XAUUSD M15 regime retest and walk-forward diagnostics
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/xauusd-regime-retest.yml"
+      - "backtest_m15_regime_filter.py"
+permissions:
+  contents: read
+jobs:
+  regime-retest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run predefined regime variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in BASELINE H1_EMA50 RANGE_NARROW RANGE_MEDIUM RANGE_WIDE; do
+            FILTER_MODE="$mode" OUTPUT_DIR="research-regime/$mode" python backtest_m15_regime_filter.py
+          done
+          FILTER_MODE=H1_EMA50 OUTPUT_DIR=research-regime/H1_EMA50_COST_STRESS EXTRA_SLIPPAGE_PRICE_PER_SIDE=0.05 COMMISSION_USD_PER_SIDE_PER_LOT=7 python backtest_m15_regime_filter.py
+      - name: Build walk-forward comparison by fixed calendar periods
+        run: |
+          python - <<'PY'
+          import csv, json, pathlib
+          root=pathlib.Path("research-regime")
+          periods={"2006-2012":(2006,2012),"2013-2019":(2013,2019),"2020-2025":(2020,2025)}
+          rows=[]
+          for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+            trades=list(csv.DictReader((folder/"trades.csv").open()))
+            for label,(lo,hi) in periods.items():
+              ts=[t for t in trades if lo<=int(t["year"])<=hi]
+              pnls=[float(t["pnl_usd"]) for t in ts]
+              gp=sum(x for x in pnls if x>0); gl=-sum(x for x in pnls if x<0)
+              equity=300000/83; peak=equity; dd=0
+              for x in pnls:
+                equity+=x; peak=max(peak,equity)
+                dd=max(dd,(peak-equity)/peak if peak>0 else 0)
+              rows.append({"variant":folder.name,"period":label,"trades":len(ts),
+                "net_usd":round(sum(pnls),2),"profit_factor":round(gp/gl,4) if gl else None,
+                "win_rate_pct":round(100*sum(x>0 for x in pnls)/len(pnls),2) if pnls else 0,
+                "closed_equity_dd_pct":round(dd*100,2)})
+          with (root/"walk_forward_comparison.csv").open("w",newline="") as f:
+            w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
+          (root/"walk_forward_comparison.json").write_text(json.dumps(rows,indent=2))
+          print(json.dumps(rows,indent=2))
+          PY
+      - name: Upload diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-m15-regime-walk-forward-diagnostics
+          path: research-regime/
+          if-no-files-found: error
+          retention-days: 90
