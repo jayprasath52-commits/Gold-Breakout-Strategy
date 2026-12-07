@@ -18,9 +18,16 @@ BiQuote's published XAUUSD source may differ from OANDA's quote. This is an indi
 
 P&L is estimated in USD using LOT_SIZE × CONTRACT_OZ_PER_LOT. Default assumes 100 troy oz per standard lot (0.20 lot = 20 oz). Verify the relevant broker's contract specification. Fees, swaps, spread and slippage are excluded.
 
-The script uses UTC-stamped BiQuote M30 candles converted to fixed GMT+3. It skips stale quotes. Public feeds may be interrupted or changed. GitHub stores code; the monitor needs an always-on computer/server and is not run as a continuous GitHub Action.
+The script uses UTC-stamped BiQuote M30 candles converted to fixed GMT+3. It skips stale quotes. Public feeds may be interrupted or changed. GitHub Actions runs one monitoring cycle approximately every five minutes during the strategy session and restores virtual-position state from the Actions cache. Scheduled runs can be delayed or missed; this is not tick-level monitoring. The repository is public, so standard GitHub-hosted runner usage is free under GitHub's current policy.
 
-## Setup
+## GitHub Actions setup (recommended zero-hosting-cost trial)
+The repository includes `.github/workflows/xauusd-monitor.yml`. It checks approximately every five minutes from 07:00 to 20:00 GMT+3, using the configured Telegram repository secrets. It also supports manual runs from the Actions tab. The workflow runs `bot.py --once` and persists `state.json` through the Actions cache.
+
+Required repository secrets: `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+
+Because this repository is public, standard GitHub-hosted runner usage is currently free. GitHub may delay or drop scheduled runs during high load; a 5-minute schedule is not guaranteed to run exactly on time. If a scheduled run is skipped, price movement and stop-loss touches between checks may not be detected. Do not treat this as a substitute for broker-side stop-loss protection.
+
+## Local continuous setup (optional)
 Requires Python 3.10+.
 1. Clone: `git clone https://github.com/jayprasath52-commits/Gold-Breakout-Strategy.git`
 2. Install dependencies: `pip install -r requirements.txt`
