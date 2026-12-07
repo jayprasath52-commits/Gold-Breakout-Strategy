@@ -98,7 +98,7 @@ def send_plan(st,day,hi,lo):
 def open_signal(st,side,px,day):
     sl=px*(1-SL_PCT/100) if side=="BUY" else px*(1+SL_PCT/100)
     st["position"]={"side":side,"entry":px,"sl":sl,"risk":abs(px-sl),"best":px,
-        "tag":"INITIAL SL","last_pnl":time.time(),"last_bar":None}
+        "tag":"INITIAL SL","last_pnl":0,"last_bar":None}
     st["traded_date"]=day.isoformat(); save(st)
     send(f"🚀 XAUUSD ENTRY | 30M\nDirection: {side}\nActual reference entry: {fmt(px)}\n"
          f"Initial SL: {fmt(sl)}\nTime: {localnow():%Y-%m-%d %H:%M:%S} GMT+3\nNo fixed target")
