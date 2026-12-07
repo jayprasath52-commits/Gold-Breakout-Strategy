@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Historical XAUUSD breakout backtest using EV Trading Labs M15 bid/ask candles.
+Revision: align scheduled 20:00 exits to the 19:45-20:00 M15 close.
 
 Model: fixed GMT+3, M30 strategy bars aggregated from M15 data, one trade/day,
 00:00-07:00 range, breakout 07:00-20:00, 1% initial stop, breakeven at +1R,
@@ -170,8 +171,13 @@ def main():
                 continue
 
             # Bot time exit is at/after 20:00 GMT+3; M15 close at 20:00 is used.
-            if dt.hour >= CLOSE_HOUR:
-                exit_price = x["bid_c"] if p["side"] == "BUY" else x["ask_c"]
+            if dt.hour >= CLOSE_HOUR or (dt.hour == CLOSE_HOUR - 1 and dt.minute == 45):
+                # At 19:45 the M15 candle closes exactly at 20:00; if that candle
+                # is missing, use the first available quote at/after 20:00.
+                if dt.hour >= CLOSE_HOUR:
+                    exit_price = x["bid_o"] if p["side"] == "BUY" else x["ask_o"]
+                else:
+                    exit_price = x["bid_c"] if p["side"] == "BUY" else x["ask_c"]
                 trades.append(close_position(p, exit_price, "TIME_EXIT_20_GMT3", dt))
                 position = None
                 continue
