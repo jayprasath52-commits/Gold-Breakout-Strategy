@@ -1,0 +1,31 @@
+name: XAUUSD M15 Timestamp Audit
+
+on:
+  push:
+    paths:
+      - "audit_m15_timestamps.py"
+      - ".github/workflows/xauusd-timestamp-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  timestamp-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run raw timestamp audit
+        run: python audit_m15_timestamps.py
+      - name: Upload diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-m15-timestamp-audit
+          path: timestamp-audit/
+          if-no-files-found: error
