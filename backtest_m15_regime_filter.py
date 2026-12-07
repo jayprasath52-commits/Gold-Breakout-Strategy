@@ -19,20 +19,26 @@ from pathlib import Path
 ARCHIVE = Path("evtradelabs-data-2026-12-07.zip")
 FILTER_MODE = os.environ.get("FILTER_MODE", "BASELINE").upper()
 OUT = Path(os.environ.get("OUTPUT_DIR", f"backtest-results-regime/{FILTER_MODE}"))
-START_YEAR, END_YEAR = 2006, 2025
+START_YEAR = int(os.environ.get("START_YEAR", "2006"))
+END_YEAR = int(os.environ.get("END_YEAR", "2025"))
 UTC_PLUS_3 = timezone(timedelta(hours=3), name="GMT+3")
-RANGE_START_HOUR, RANGE_END_HOUR, CLOSE_HOUR = 0, 7, 20
-SL_PCT = 1.0
-BE_R = 1.0
-TRAIL_R = 1.0
-ATR_PERIOD = 14
-ATR_MULTIPLIER = 1.5
-LOT_SIZE = 0.06
-OZ_PER_LOT = 100.0
-USDINR_ASSUMPTION = 83.0
-STARTING_CAPITAL_INR = 300_000.0
+RANGE_START_HOUR = int(os.environ.get("RANGE_START_HOUR", "0"))
+RANGE_END_HOUR = int(os.environ.get("RANGE_END_HOUR", "7"))
+CLOSE_HOUR = int(os.environ.get("CLOSE_HOUR", "20"))
+SL_PCT = float(os.environ.get("SL_PCT", "1.0"))
+BE_R = float(os.environ.get("BE_R", "1.0"))
+TRAIL_R = float(os.environ.get("TRAIL_R", "1.0"))
+ATR_PERIOD = int(os.environ.get("ATR_PERIOD", "14"))
+ATR_MULTIPLIER = float(os.environ.get("ATR_MULTIPLIER", "1.5"))
+LOT_SIZE = float(os.environ.get("LOT_SIZE", "0.06"))
+OZ_PER_LOT = float(os.environ.get("OZ_PER_LOT", "100.0"))
+USDINR_ASSUMPTION = float(os.environ.get("USDINR_ASSUMPTION", "83.0"))
+STARTING_CAPITAL_INR = float(os.environ.get("STARTING_CAPITAL_INR", "300000"))
 USD_PER_PRICE_DOLLAR = LOT_SIZE * OZ_PER_LOT
-MIN_RANGE_BARS = 20  # relaxed coverage sensitivity; complete 00:00-07:00 range has 28 M15 bars
+MIN_RANGE_BARS = int(os.environ.get("MIN_RANGE_BARS", "20"))
+# Additional round-trip cost model. Existing bid/ask OHLC already includes quoted spread.
+EXTRA_SLIPPAGE_PRICE_PER_SIDE = float(os.environ.get("EXTRA_SLIPPAGE_PRICE_PER_SIDE", "0.0"))
+COMMISSION_USD_PER_SIDE_PER_LOT = float(os.environ.get("COMMISSION_USD_PER_SIDE_PER_LOT", "0.0"))
 
 def dt_local(ts):
     return datetime.fromtimestamp(int(ts), timezone.utc).astimezone(UTC_PLUS_3)
@@ -300,7 +306,10 @@ def main():
 
     # Fixed 0.06-lot results; no compounding of position size.
     for t in trades:
-        t["pnl_usd"] = (t["exit_price"] - t["entry_price"]) * (1 if t["side"] == "BUY" else -1) * USD_PER_PRICE_DOLLAR
+        gross_move = (t["exit_price"] - t["entry_price"]) * (1 if t["side"] == "BUY" else -1)
+        round_trip_slippage = 2.0 * EXTRA_SLIPPAGE_PRICE_PER_SIDE
+        round_trip_commission = 2.0 * COMMISSION_USD_PER_SIDE_PER_LOT * LOT_SIZE
+        t["pnl_usd"] = gross_move * USD_PER_PRICE_DOLLAR - round_trip_slippage * USD_PER_PRICE_DOLLAR - round_trip_commission
         t["pnl_inr"] = t["pnl_usd"] * USDINR_ASSUMPTION
         t["r_multiple"] = ((t["exit_price"] - t["entry_price"]) * (1 if t["side"] == "BUY" else -1)) / t["risk_price"]
         t["year"] = int(t["exit_dt"][:4])
@@ -377,6 +386,10 @@ def main():
         "cagr_valid": bool(cagr is not None),
         "cagr_note": "Not meaningful: fixed-lot equity fell to zero or below." if cagr is None else "Balance remained positive throughout.",
         "fixed_lot_size": LOT_SIZE,
+        "sl_pct": SL_PCT, "breakeven_r": BE_R, "trail_start_r": TRAIL_R,
+        "atr_period": ATR_PERIOD, "atr_multiplier": ATR_MULTIPLIER,
+        "extra_slippage_price_per_side": EXTRA_SLIPPAGE_PRICE_PER_SIDE,
+        "commission_usd_per_side_per_lot": COMMISSION_USD_PER_SIDE_PER_LOT,
         "contract_oz_per_lot_assumption": OZ_PER_LOT,
         "usd_inr_conversion_assumption": USDINR_ASSUMPTION,
         "cagr_pct": round(cagr, 4) if cagr is not None else None,
@@ -392,7 +405,7 @@ def main():
             "Intrabar range touches without a close beyond the boundary do not trigger entries; only close-confirmed breakouts qualify.",
             "If entry and initial stop are both touched in one M15 candle, the stop is assumed hit after entry (conservative).",
             "Stop revisions occur after each completed M15 candle; ATR(14) is calculated on M15.",
-            "No commissions, swaps, financing, or extra slippage are modeled. Bid/ask spread is included through separate price sides.",
+            "Bid/ask spread is included through separate price sides. Additional modeled per-side slippage and commission are configurable; swaps/financing remain excluded.",
             "INR reporting uses a constant USDINR 83.00 conversion solely as a transparent comparison assumption, not historical FX.",
             "Fixed 0.06 lots throughout; no compounding or automatic lot resizing.",
             "M15 data cannot reconstruct tick-level order of prices; results are a bar-based simulation, not broker execution proof."
