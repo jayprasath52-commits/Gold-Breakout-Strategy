@@ -95,7 +95,7 @@ def calculate_atr(bars):
             atr[i] = ((ATR_PERIOD - 1) * atr[i - 1] + trs[i]) / ATR_PERIOD
     return atr
 
-def make_ranges(m30):
+def make_ranges(strategy_bars):
     by_day = defaultdict(list)
     for b in strategy_bars:
         if RANGE_START_HOUR <= b["dt"].hour < RANGE_END_HOUR:
