@@ -30,6 +30,7 @@ OZ_PER_LOT = 100.0
 USDINR_ASSUMPTION = 83.0
 STARTING_CAPITAL_INR = 300_000.0
 USD_PER_PRICE_DOLLAR = LOT_SIZE * OZ_PER_LOT
+MIN_RANGE_BARS = 10  # relaxed sensitivity only; strict live-bot requirement is 14
 
 def dt_local(ts):
     return datetime.fromtimestamp(int(ts), timezone.utc).astimezone(UTC_PLUS_3)
@@ -120,7 +121,7 @@ def make_ranges(m30):
     for day, bars in by_day.items():
         bars = sorted(bars, key=lambda x: x["dt"])
         # Seven hours contains fourteen complete 30-minute bars.
-        if len(bars) >= (RANGE_END_HOUR - RANGE_START_HOUR) * 2:
+        if len(bars) >= MIN_RANGE_BARS
             ranges[day] = (max(x["high"] for x in bars),
                            min(x["low"] for x in bars))
     return ranges
@@ -328,6 +329,8 @@ def main():
         "m15_candles_in_period": len(m15),
         "complete_m30_candles": len(m30),
         "trading_days_with_valid_range": len(ranges),
+        "minimum_range_bars_used": MIN_RANGE_BARS,
+        "range_mode": "RELAXED DATA-COVERAGE SENSITIVITY; not exact live-bot validation (live bot requires 14 bars)",
         "trades": len(trades),
         "wins": len(wins),
         "losses": len(losses),
@@ -352,6 +355,7 @@ def main():
             "M30 OHLC is aggregated from two consecutive M15 candles; mid is the average of bid and ask OHLC.",
             "Range and ATR use mid prices; BUY entry uses ask and BUY stop/exit uses bid; SELL entry uses bid and SELL stop/exit uses ask.",
             "Breakout fills are approximated at the breakout threshold or a worse opening gap price; intrabar order is unknowable from M15 OHLC.",
+            "Relaxed range sensitivity: require at least 10 of 14 possible M30 bars in 00:00-07:00; missing early-session bars are not reconstructed. This is not an exact match to the live bot, which requires all 14.",
             "If both range boundaries are touched in the same M15 candle, the day is skipped to avoid guessing which broke first.",
             "If entry and initial stop are both touched in one M15 candle, the stop is assumed hit after entry (conservative).",
             "Stop revisions occur only after each completed M30 candle, matching the bot's closed-bar management cadence.",
