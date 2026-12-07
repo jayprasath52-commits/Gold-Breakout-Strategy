@@ -158,29 +158,6 @@ def live_pnl(st,q):
     send(f"📊 XAUUSD LIVE P&L | 30M\nDirection: {p['side']}\nCurrent price: {fmt(float(q['mid']))}\n"
          f"Floating estimated P&L: {money}\nActive SL: {fmt(p['sl'])} ({p['tag']})\nLot reference: {LOTS:g}")
 
-def main():
-    if not TOKEN or not CHAT:raise SystemExit("Fill TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env")
-    if not START<END<CLOSE:raise SystemExit("Require range start < range end < close hour")
-    st,bars,last_fetch=load(),[],0
-    send(f"✅ Gold breakout notifier online\nBiQuote {SYMBOL} | M30 | GMT+3\nRange {START:02d}:00–{END:02d}:00 | Trade {END:02d}:00–{CLOSE:02d}:00\nNo fixed target | Alerts only; no orders")
-    while True:
-        try:
-            q=get_quote(); n=localnow(); day=n.date()
-            if st.get("date")!=day.isoformat():
-                st.update({"date":day.isoformat(),"plan_sent":False});save(st)
-            if time.time()-last_fetch>=30:bars,last_fetch=get_bars(),time.time()
-            rng=get_range(bars,day)
-            if rng and not st.get("plan_sent") and END<=n.hour<CLOSE:send_plan(st,day,*rng)
-            if st.get("position"):
-                manage(st,q,bars,day);live_pnl(st,q)
-            elif rng and st.get("traded_date")!=day.isoformat() and END<=n.hour<CLOSE:
-                hi,lo=rng
-                if float(q["ask"])>=hi:open_signal(st,"BUY",float(q["ask"]),day)
-                elif float(q["bid"])<=lo:open_signal(st,"SELL",float(q["bid"]),day)
-            time.sleep(POLL)
-        except KeyboardInterrupt:log.info("Stopped");break
-        except Exception as e:log.warning("Cycle error: %s",e);time.sleep(max(POLL,5))
-
 def run_once():
     """Run one scheduled monitoring cycle; state is restored between GitHub Actions runs."""
     if not TOKEN or not CHAT:
