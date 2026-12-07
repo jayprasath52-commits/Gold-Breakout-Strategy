@@ -1,0 +1,66 @@
+name: XAUUSD M15 session-alignment comparison (research only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/xauusd-session-alignment-research.yml"
+      - "backtest_m15_session_alignment.py"
+permissions:
+  contents: read
+jobs:
+  session-alignment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run controlled session alignment variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          RANGE_MODE=FIXED RANGE_START_HOUR=0 RANGE_END_HOUR=7 REQUIRED_RANGE_BARS=28 FILTER_MODE=BASELINE OUTPUT_DIR=research-session/00_07 python backtest_m15_session_alignment.py
+          RANGE_MODE=FIXED RANGE_START_HOUR=1 RANGE_END_HOUR=7 REQUIRED_RANGE_BARS=24 FILTER_MODE=BASELINE OUTPUT_DIR=research-session/01_07 python backtest_m15_session_alignment.py
+          RANGE_MODE=SESSION_RELATIVE REQUIRED_RANGE_BARS=28 FILTER_MODE=BASELINE OUTPUT_DIR=research-session/SESSION_RELATIVE_7H python backtest_m15_session_alignment.py
+      - name: Build year-by-year comparison and diagnostics
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, json, pathlib
+          root=pathlib.Path("research-session")
+          rows=[]
+          yearly_rows=[]
+          for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+            summary=json.loads((folder/"backtest_summary.json").read_text())
+            rows.append({
+              "variant":folder.name,
+              "trades":summary["trades"],
+              "win_rate_pct":summary["win_rate_pct"],
+              "profit_factor":summary["profit_factor"],
+              "net_pnl_usd":summary["net_pnl_usd"],
+              "net_pnl_inr_assumed":summary["net_pnl_inr_at_assumed_fx"],
+              "max_closed_equity_drawdown_pct":summary["max_drawdown_pct"],
+              "ending_equity_inr":summary["ending_equity_inr"],
+              "minimum_equity_inr":summary["minimum_equity_during_test_inr"],
+              "cagr_pct":summary["cagr_pct"],
+              "valid_range_days":summary["trading_days_with_valid_range"]
+            })
+            for y in csv.DictReader((folder/"yearly_pnl.csv").open()):
+              y["variant"]=folder.name
+              yearly_rows.append(y)
+          (root/"session_alignment_comparison.json").write_text(json.dumps(rows,indent=2))
+          with (root/"session_alignment_comparison.csv").open("w",newline="") as f:
+            w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
+          with (root/"yearly_all_variants.csv").open("w",newline="") as f:
+            w=csv.DictWriter(f,fieldnames=list(yearly_rows[0]));w.writeheader();w.writerows(yearly_rows)
+          print(json.dumps(rows,indent=2))
+          PY
+      - name: Upload research results
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-m15-session-alignment-research
+          path: research-session/
+          if-no-files-found: error
+          retention-days: 90
