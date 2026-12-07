@@ -115,18 +115,18 @@ def make_ranges(strategy_bars):
         day_bars = sorted(day_bars, key=lambda x: x["dt"])
         if RANGE_MODE == "FIXED_00_07":
             start = day_bars[0]["dt"].replace(hour=0, minute=0)
-            expected = 28
+            duration_hours, expected = 7, 28
         elif RANGE_MODE == "FIXED_01_07":
             start = day_bars[0]["dt"].replace(hour=1, minute=0)
-            expected = 24
+            duration_hours, expected = 6, 24
         elif RANGE_MODE == "SESSION_RELATIVE_7H":
             # Experimental proxy: first observed M15 candle of the GMT+3 calendar day.
             # This is not asserted to be the broker's official market reopen.
             start = day_bars[0]["dt"]
-            expected = 28
+            duration_hours, expected = 7, 28
         else:
             raise ValueError(f"Unknown RANGE_MODE: {RANGE_MODE}")
-        selected = [b for b in day_bars if start <= b["dt"] < start + timedelta(hours=7)]
+        selected = [b for b in day_bars if start <= b["dt"] < start + timedelta(hours=duration_hours)]
         if len(selected) != expected:
             continue
         if any((selected[i]["dt"] - selected[i-1]["dt"]).total_seconds() != 900
