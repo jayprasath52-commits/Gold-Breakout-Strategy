@@ -90,9 +90,9 @@ def pnl(p,px):
 
 def send_plan(st,day,hi,lo):
     bsl,ssl=hi*(1-SL_PCT/100),lo*(1+SL_PCT/100)
-    send(f"📋 XAUUSD PLAN | 30M | GMT+3\\nDate: {day}\\nBUY breakout: {fmt(hi)} | SL: {fmt(bsl)}\\n"
-         f"SELL breakout: {fmt(lo)} | SL: {fmt(ssl)}\\nTarget: No fixed target\\n"
-         f"BE at +{BE_R:g}R | ATR({ATR_N}) × {ATR_MULT:g} trail from +{TRAIL_R:g}R\\nTime exit: {CLOSE:02d}:00 GMT+3")
+    send(f"📋 XAUUSD PLAN | 30M | GMT+3\nDate: {day}\nBUY breakout: {fmt(hi)} | SL: {fmt(bsl)}\n"
+         f"SELL breakout: {fmt(lo)} | SL: {fmt(ssl)}\nTarget: No fixed target\n"
+         f"BE at +{BE_R:g}R | ATR({ATR_N}) × {ATR_MULT:g} trail from +{TRAIL_R:g}R\nTime exit: {CLOSE:02d}:00 GMT+3")
     st["plan_sent"]=True; save(st)
 
 def open_signal(st,side,px,day):
@@ -100,17 +100,17 @@ def open_signal(st,side,px,day):
     st["position"]={"side":side,"entry":px,"sl":sl,"risk":abs(px-sl),"best":px,
         "tag":"INITIAL SL","last_pnl":time.time(),"last_bar":None}
     st["traded_date"]=day.isoformat(); save(st)
-    send(f"🚀 XAUUSD ENTRY | 30M\\nDirection: {side}\\nActual reference entry: {fmt(px)}\\n"
-         f"Initial SL: {fmt(sl)}\\nTime: {localnow():%Y-%m-%d %H:%M:%S} GMT+3\\nNo fixed target")
+    send(f"🚀 XAUUSD ENTRY | 30M\nDirection: {side}\nActual reference entry: {fmt(px)}\n"
+         f"Initial SL: {fmt(sl)}\nTime: {localnow():%Y-%m-%d %H:%M:%S} GMT+3\nNo fixed target")
 
 def close_signal(st,px,reason):
     p=st.get("position")
     if not p:return
     net=pnl(p,px)
     money=("$" + f"{net:,.2f}")
-    send(f"🏁 XAUUSD EXIT | 30M\\nDirection: {p['side']}\\nEntry: {fmt(p['entry'])}\\n"
-         f"Exit price: {fmt(px)}\\nFinal estimated P&L: {money}\\nReason: {reason}\\n"
-         f"Time: {localnow():%Y-%m-%d %H:%M:%S} GMT+3\\nExcludes spread, fees, swaps and slippage.")
+    send(f"🏁 XAUUSD EXIT | 30M\nDirection: {p['side']}\nEntry: {fmt(p['entry'])}\n"
+         f"Exit price: {fmt(px)}\nFinal estimated P&L: {money}\nReason: {reason}\n"
+         f"Time: {localnow():%Y-%m-%d %H:%M:%S} GMT+3\nExcludes spread, fees, swaps and slippage.")
     st["position"]=None; save(st)
 
 def manage(st,q,bars,day):
@@ -143,8 +143,8 @@ def manage(st,q,bars,day):
         if (p["side"]=="BUY" and tr>new) or (p["side"]=="SELL" and tr<new):new,tag=tr,"ATR TRAIL"
     if abs(new-old)>1e-8:
         p["sl"],p["tag"]=new,tag;save(st)
-        send(f"🛡️ XAUUSD SL REVISION | 30M\\nDirection: {p['side']}\\nPrevious SL: {fmt(old)}\\n"
-             f"Revised SL: {fmt(new)}\\nReason: {tag}")
+        send(f"🛡️ XAUUSD SL REVISION | 30M\nDirection: {p['side']}\nPrevious SL: {fmt(old)}\n"
+             f"Revised SL: {fmt(new)}\nReason: {tag}")
         if (p["side"]=="BUY" and bid<=new) or (p["side"]=="SELL" and ask>=new):
             close_signal(st,bid if p["side"]=="BUY" else ask,
                 "Breakeven SL" if tag=="BREAKEVEN" else "ATR trailing SL")
@@ -155,14 +155,14 @@ def live_pnl(st,q):
     if not p or time.time()-p.get("last_pnl",0)<PNL_EVERY:return
     value=pnl(p,float(q["mid"]));p["last_pnl"]=time.time();save(st)
     money=("$" + f"{value:,.2f}")
-    send(f"📊 XAUUSD LIVE P&L | 30M\\nDirection: {p['side']}\\nCurrent price: {fmt(float(q['mid']))}\\n"
-         f"Floating estimated P&L: {money}\\nActive SL: {fmt(p['sl'])} ({p['tag']})\\nLot reference: {LOTS:g}")
+    send(f"📊 XAUUSD LIVE P&L | 30M\nDirection: {p['side']}\nCurrent price: {fmt(float(q['mid']))}\n"
+         f"Floating estimated P&L: {money}\nActive SL: {fmt(p['sl'])} ({p['tag']})\nLot reference: {LOTS:g}")
 
 def main():
     if not TOKEN or not CHAT:raise SystemExit("Fill TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env")
     if not START<END<CLOSE:raise SystemExit("Require range start < range end < close hour")
     st,bars,last_fetch=load(),[],0
-    send(f"✅ Gold breakout notifier online\\nBiQuote {SYMBOL} | M30 | GMT+3\\nRange {START:02d}:00–{END:02d}:00 | Trade {END:02d}:00–{CLOSE:02d}:00\\nNo fixed target | Alerts only; no orders")
+    send(f"✅ Gold breakout notifier online\nBiQuote {SYMBOL} | M30 | GMT+3\nRange {START:02d}:00–{END:02d}:00 | Trade {END:02d}:00–{CLOSE:02d}:00\nNo fixed target | Alerts only; no orders")
     while True:
         try:
             q=get_quote(); n=localnow(); day=n.date()
