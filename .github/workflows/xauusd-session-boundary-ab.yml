@@ -1,4 +1,4 @@
-name: XAUUSD M15 session-boundary A-B research
+name: XAUUSD M15 session-boundary A-B research (trigger H1 investigation)
 on:
   workflow_dispatch:
   push:
