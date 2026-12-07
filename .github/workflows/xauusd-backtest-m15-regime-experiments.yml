@@ -1,0 +1,34 @@
+name: XAUUSD M15 opening-range and H1 regime experiments
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "backtest_m15_regime_filter.py"
+      - ".github/workflows/xauusd-backtest-m15-regime-experiments.yml"
+permissions:
+  contents: read
+jobs:
+  regime-experiments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run independent baseline and regime tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in BASELINE RANGE_NARROW RANGE_MEDIUM RANGE_WIDE H1_EMA50; do
+            echo "===== $mode ====="
+            FILTER_MODE="$mode" OUTPUT_DIR="backtest-results-regime/$mode" python backtest_m15_regime_filter.py
+          done
+      - name: Upload regime experiment reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-m15-regime-experiments-2006-2025
+          path: backtest-results-regime/
+          if-no-files-found: error
+          retention-days: 90
