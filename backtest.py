@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Historical XAUUSD breakout backtest using EV Trading Labs M15 bid/ask candles.
+
+Model: fixed GMT+3, M30 strategy bars aggregated from M15 data, one trade/day,
+00:00-07:00 range, breakout 07:00-20:00, 1% initial stop, breakeven at +1R,
+ATR(14)*1.5 trailing from +1R, time exit 20:00.
+"""
+import csv
+import gzip
+import json
+import math
+import zipfile
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ARCHIVE = Path("evtradelabs-data-2026-12-07.zip")
+OUT = Path("backtest-results")
+START_YEAR, END_YEAR = 2006, 2025
+UTC_PLUS_3 = timezone(timedelta(hours=3), name="GMT+3")
+RANGE_START_HOUR, RANGE_END_HOUR, CLOSE_HOUR = 0, 7, 20
+SL_PCT = 1.0
+BE_R = 1.0
+TRAIL_R = 1.0
+ATR_PERIOD = 14
+ATR_MULTIPLIER = 1.5
+LOT_SIZE = 0.06
+OZ_PER_LOT = 100.0
+USDINR_ASSUMPTION = 83.0
+STARTING_CAPITAL_INR = 300_000.0
+USD_PER_PRICE_DOLLAR = LOT_SIZE * OZ_PER_LOT
+
+def dt_local(ts):
+    return datetime.fromtimestamp(int(ts), timezone.utc).astimezone(UTC_PLUS_3)
+
+def mid(a, b):
+    return (float(a) + float(b)) / 2.0
+
+def load_m15():
+    if not ARCHIVE.exists():
+        raise FileNotFoundError(f"Missing archive: {ARCHIVE}")
+    rows = []
+    with zipfile.ZipFile(ARCHIVE) as z:
+        names = sorted(n for n in z.namelist()
+                       if n.startswith("XAUUSD/M15/") and n.endswith(".json.gz"))
+        if not names:
+            raise RuntimeError("No XAUUSD/M15 yearly JSON.GZ files found")
+        for name in names:
+            year_rows = json.loads(gzip.decompress(z.read(name)))
+            for x in year_rows:
+                required = ("ts", "o", "h", "l", "c", "ao", "ah", "al", "ac")
+                if not all(k in x for k in required):
+                    raise ValueError(f"Unexpected candle schema in {name}: {list(x)}")
+                t = dt_local(x["ts"])
+                if START_YEAR <= t.year <= END_YEAR:
+                    rows.append({
+                        "ts": int(x["ts"]), "dt": t, "day": t.date(),
+                        "bid_o": float(x["o"]), "bid_h": float(x["h"]),
+                        "bid_l": float(x["l"]), "bid_c": float(x["c"]),
+                        "ask_o": float(x["ao"]), "ask_h": float(x["ah"]),
+                        "ask_l": float(x["al"]), "ask_c": float(x["ac"]),
+                        "mid_o": mid(x["o"], x["ao"]),
+                        "mid_h": mid(x["h"], x["ah"]),
+                        "mid_l": mid(x["l"], x["al"]),
+                        "mid_c": mid(x["c"], x["ac"]),
+                    })
+    rows.sort(key=lambda x: x["ts"])
+    if not rows:
+        raise RuntimeError("No candles in selected 2006-2025 period")
+    return rows
+
+def build_m30(m15):
+    groups = defaultdict(list)
+    for x in m15:
+        d = x["dt"]
+        bucket_minute = (d.minute // 30) * 30
+        key = d.replace(minute=bucket_minute, second=0, microsecond=0)
+        groups[key].append(x)
+    bars = []
+    key_to_index = {}
+    for key in sorted(groups):
+        g = sorted(groups[key], key=lambda x: x["ts"])
+        if len(g) != 2:
+            continue
+        a, b = g
+        # Require consecutive 15-minute bars in the same 30-minute bucket.
+        if b["ts"] - a["ts"] != 900:
+            continue
+        bar = {
+            "dt": key, "day": key.date(),
+            "open": a["mid_o"], "high": max(a["mid_h"], b["mid_h"]),
+            "low": min(a["mid_l"], b["mid_l"]), "close": b["mid_c"],
+            "m15_last_ts": b["ts"],
+        }
+        key_to_index[key] = len(bars)
+        bars.append(bar)
+    return bars, key_to_index
+
+def calculate_atr(bars):
+    atr = [None] * len(bars)
+    trs = [None] * len(bars)
+    for i in range(1, len(bars)):
+        b, prev = bars[i], bars[i - 1]
+        trs[i] = max(b["high"] - b["low"],
+                     abs(b["high"] - prev["close"]),
+                     abs(b["low"] - prev["close"]))
+        if i == ATR_PERIOD:
+            atr[i] = sum(trs[1:ATR_PERIOD + 1]) / ATR_PERIOD
+        elif i > ATR_PERIOD and atr[i - 1] is not None:
+            atr[i] = ((ATR_PERIOD - 1) * atr[i - 1] + trs[i]) / ATR_PERIOD
+    return atr
+
+def make_ranges(m30):
+    by_day = defaultdict(list)
+    for b in m30:
+        if RANGE_START_HOUR <= b["dt"].hour < RANGE_END_HOUR:
+            by_day[b["day"]].append(b)
+    ranges = {}
+    for day, bars in by_day.items():
+        bars = sorted(bars, key=lambda x: x["dt"])
+        # Seven hours contains fourteen complete 30-minute bars.
+        if len(bars) >= (RANGE_END_HOUR - RANGE_START_HOUR) * 2:
+            ranges[day] = (max(x["high"] for x in bars),
+                           min(x["low"] for x in bars))
+    return ranges
+
+def write_csv(path, rows, fields):
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        for row in rows:
+            w.writerow({k: row.get(k, "") for k in fields})
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    m15 = load_m15()
+    m30, m30_index = build_m30(m15)
+    atrs = calculate_atr(m30)
+    ranges = make_ranges(m30)
+    m30_by_last_ts = {b["m15_last_ts"]: i for i, b in enumerate(m30)}
+
+    trades = []
+    traded_days = set()
+    position = None
+    last_mid_close_by_day = {}
+    for x in m15:
+        dt, day = x["dt"], x["day"]
+        last_mid_close_by_day[day] = x["mid_c"]
+
+        # Safety close if the data jumps to a new date while a position remains open.
+        if position and day != position["day"]:
+            prev = position["last_exit_quote"]
+            exit_price = prev["bid_c"] if position["side"] == "BUY" else prev["ask_c"]
+            trades.append(close_position(position, exit_price, "DATA_GAP_DAY_CLOSE", prev["dt"]))
+            position = None
+
+        if position:
+            p = position
+            p["last_exit_quote"] = x
+            # Stop exits are evaluated on the executable opposite side.
+            if p["side"] == "BUY" and x["bid_l"] <= p["sl"]:
+                fill = min(x["bid_o"], p["sl"])
+                trades.append(close_position(p, fill, p["sl_tag"], dt))
+                position = None
+                continue
+            if p["side"] == "SELL" and x["ask_h"] >= p["sl"]:
+                fill = max(x["ask_o"], p["sl"])
+                trades.append(close_position(p, fill, p["sl_tag"], dt))
+                position = None
+                continue
+
+            # Bot time exit is at/after 20:00 GMT+3; M15 close at 20:00 is used.
+            if dt.hour >= CLOSE_HOUR:
+                exit_price = x["bid_c"] if p["side"] == "BUY" else x["ask_c"]
+                trades.append(close_position(p, exit_price, "TIME_EXIT_20_GMT3", dt))
+                position = None
+                continue
+
+            # Match bot management cadence: revise SL only after a completed M30 bar.
+            mi = m30_by_last_ts.get(x["ts"])
+            if mi is not None:
+                b = m30[mi]
+                atr = atrs[mi]
+                if p["side"] == "BUY":
+                    p["best"] = max(p["best"], b["high"])
+                    favourable = p["best"] - p["entry"]
+                else:
+                    p["best"] = min(p["best"], b["low"])
+                    favourable = p["entry"] - p["best"]
+                new_sl, new_tag = p["sl"], p["sl_tag"]
+                if favourable >= BE_R * p["risk"]:
+                    be = p["entry"]
+                    if (p["side"] == "BUY" and be > new_sl) or (p["side"] == "SELL" and be < new_sl):
+                        new_sl, new_tag = be, "BREAKEVEN"
+                if atr is not None and favourable >= TRAIL_R * p["risk"]:
+                    trail = (p["best"] - atr * ATR_MULTIPLIER if p["side"] == "BUY"
+                             else p["best"] + atr * ATR_MULTIPLIER)
+                    if (p["side"] == "BUY" and trail > new_sl) or (p["side"] == "SELL" and trail < new_sl):
+                        new_sl, new_tag = trail, "ATR_TRAIL"
+                p["sl"], p["sl_tag"] = new_sl, new_tag
+            continue
+
+        # New entries only after the range is complete and before the time exit.
+        if day in traded_days or day not in ranges:
+            continue
+        if not (RANGE_END_HOUR <= dt.hour < CLOSE_HOUR):
+            continue
+        hi, lo = ranges[day]
+        buy_triggered = x["ask_h"] >= hi
+        sell_triggered = x["bid_l"] <= lo
+        if buy_triggered and sell_triggered:
+            # OHLC cannot tell which side broke first: conservatively skip this day.
+            traded_days.add(day)
+            continue
+        if not buy_triggered and not sell_triggered:
+            continue
+
+        if buy_triggered:
+            entry = max(x["ask_o"], hi)
+            side = "BUY"
+            sl = entry * (1.0 - SL_PCT / 100.0)
+        else:
+            entry = min(x["bid_o"], lo)
+            side = "SELL"
+            sl = entry * (1.0 + SL_PCT / 100.0)
+        position = {
+            "day": day, "side": side, "entry_dt": dt, "entry": entry,
+            "sl": sl, "sl_tag": "INITIAL_SL", "risk": abs(entry - sl),
+            "best": entry, "last_exit_quote": x,
+        }
+        traded_days.add(day)
+        # Conservative intrabar check: if the same M15 candle also crosses the
+        # initial stop, assume the stop was hit after entry.
+        if side == "BUY" and x["bid_l"] <= sl:
+            trades.append(close_position(position, min(x["bid_o"], sl), "INITIAL_SL", dt))
+            position = None
+        elif side == "SELL" and x["ask_h"] >= sl:
+            trades.append(close_position(position, max(x["ask_o"], sl), "INITIAL_SL", dt))
+            position = None
+
+    if position:
+        x = position["last_exit_quote"]
+        px = x["bid_c"] if position["side"] == "BUY" else x["ask_c"]
+        trades.append(close_position(position, px, "END_OF_DATA", x["dt"]))
+
+    # Fixed 0.06-lot results; no compounding of position size.
+    for t in trades:
+        t["pnl_usd"] = (t["exit_price"] - t["entry_price"]) * (1 if t["side"] == "BUY" else -1) * USD_PER_PRICE_DOLLAR
+        t["pnl_inr"] = t["pnl_usd"] * USDINR_ASSUMPTION
+        t["r_multiple"] = ((t["exit_price"] - t["entry_price"]) * (1 if t["side"] == "BUY" else -1)) / t["risk_price"]
+        t["year"] = int(t["exit_dt"][:4])
+
+    equity = STARTING_CAPITAL_INR
+    peak = equity
+    max_dd = 0.0
+    equity_curve = [{"date": f"{START_YEAR}-01-01", "equity_inr": round(equity, 2), "drawdown_pct": 0.0}]
+    yearly = []
+    trades_by_year = defaultdict(list)
+    for t in trades:
+        trades_by_year[t["year"]].append(t)
+    for year in range(START_YEAR, END_YEAR + 1):
+        start_equity = equity
+        year_trades = sorted(trades_by_year[year], key=lambda z: z["exit_dt"])
+        year_pnl = 0.0
+        for t in year_trades:
+            equity += t["pnl_inr"]
+            year_pnl += t["pnl_inr"]
+            peak = max(peak, equity)
+            dd = (peak - equity) / peak if peak > 0 else 0.0
+            max_dd = max(max_dd, dd)
+            equity_curve.append({"date": t["exit_dt"], "equity_inr": round(equity, 2),
+                                 "drawdown_pct": round(dd * 100, 4)})
+        ret = (year_pnl / start_equity * 100) if start_equity != 0 else None
+        yearly.append({
+            "year": year, "trades": len(year_trades),
+            "wins": sum(1 for t in year_trades if t["pnl_usd"] > 0),
+            "losses": sum(1 for t in year_trades if t["pnl_usd"] <= 0),
+            "pnl_usd": round(sum(t["pnl_usd"] for t in year_trades), 2),
+            "pnl_inr": round(year_pnl, 2),
+            "start_equity_inr": round(start_equity, 2),
+            "end_equity_inr": round(equity, 2),
+            "annual_return_pct": round(ret, 4) if ret is not None else "",
+        })
+
+    wins = [t for t in trades if t["pnl_usd"] > 0]
+    losses = [t for t in trades if t["pnl_usd"] < 0]
+    gross_profit = sum(t["pnl_usd"] for t in wins)
+    gross_loss = abs(sum(t["pnl_usd"] for t in losses))
+    total_pnl_usd = sum(t["pnl_usd"] for t in trades)
+    years = END_YEAR - START_YEAR + 1
+    cagr = ((equity / STARTING_CAPITAL_INR) ** (1 / years) - 1) * 100 if equity > 0 else None
+    summary = {
+        "period": f"{START_YEAR}-01-01 to {END_YEAR}-12-31",
+        "timezone": "GMT+3 fixed UTC+03:00",
+        "source": "EV Trading Labs XAUUSD M15 archive; manifest attribution required",
+        "m15_candles_in_period": len(m15),
+        "complete_m30_candles": len(m30),
+        "trading_days_with_valid_range": len(ranges),
+        "trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate_pct": round(len(wins) / len(trades) * 100, 2) if trades else 0,
+        "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
+        "average_r": round(sum(t["r_multiple"] for t in trades) / len(trades), 4) if trades else 0,
+        "gross_profit_usd": round(gross_profit, 2),
+        "gross_loss_usd": round(gross_loss, 2),
+        "net_pnl_usd": round(total_pnl_usd, 2),
+        "net_pnl_inr_at_assumed_fx": round(total_pnl_usd * USDINR_ASSUMPTION, 2),
+        "starting_capital_inr": STARTING_CAPITAL_INR,
+        "ending_equity_inr": round(equity, 2),
+        "fixed_lot_size": LOT_SIZE,
+        "contract_oz_per_lot_assumption": OZ_PER_LOT,
+        "usd_inr_conversion_assumption": USDINR_ASSUMPTION,
+        "cagr_pct": round(cagr, 4) if cagr is not None else None,
+        "max_drawdown_pct": round(max_dd * 100, 4),
+        "best_year": max(yearly, key=lambda x: x["pnl_inr"])["year"] if yearly else None,
+        "worst_year": min(yearly, key=lambda x: x["pnl_inr"])["year"] if yearly else None,
+        "assumptions": [
+            "Bid OHLC is o/h/l/c; ask OHLC is ao/ah/al/ac, as supplied by the archive.",
+            "M30 OHLC is aggregated from two consecutive M15 candles; mid is the average of bid and ask OHLC.",
+            "Range and ATR use mid prices; BUY entry uses ask and BUY stop/exit uses bid; SELL entry uses bid and SELL stop/exit uses ask.",
+            "Breakout fills are approximated at the breakout threshold or a worse opening gap price; intrabar order is unknowable from M15 OHLC.",
+            "If both range boundaries are touched in the same M15 candle, the day is skipped to avoid guessing which broke first.",
+            "If entry and initial stop are both touched in one M15 candle, the stop is assumed hit after entry (conservative).",
+            "Stop revisions occur only after each completed M30 candle, matching the bot's closed-bar management cadence.",
+            "No commissions, swaps, financing, or extra slippage are modeled. Bid/ask spread is included through separate price sides.",
+            "INR reporting uses a constant USDINR 83.00 conversion solely as a transparent comparison assumption, not historical FX.",
+            "Fixed 0.06 lots throughout; no compounding or automatic lot resizing.",
+            "M15 data cannot reconstruct tick-level order of prices; results are a bar-based simulation, not broker execution proof."
+        ]
+    }
+
+    trade_fields = ["day", "side", "entry_dt", "entry_price", "exit_dt", "exit_price",
+                    "exit_reason", "risk_price", "pnl_usd", "pnl_inr", "r_multiple", "year"]
+    write_csv(OUT / "trades.csv", trades, trade_fields)
+    write_csv(OUT / "yearly_pnl.csv", yearly, list(yearly[0].keys()))
+    write_csv(OUT / "equity_curve.csv", equity_curve, ["date", "equity_inr", "drawdown_pct"])
+    (OUT / "backtest_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary, indent=2))
+    print("YEARLY_PNL")
+    for y in yearly:
+        print(y)
+
+def close_position(p, exit_price, reason, exit_dt):
+    return {
+        "day": p["day"].isoformat(), "side": p["side"],
+        "entry_dt": p["entry_dt"].isoformat(), "entry_price": round(p["entry"], 5),
+        "exit_dt": exit_dt.isoformat(), "exit_price": round(float(exit_price), 5),
+        "exit_reason": reason, "risk_price": round(p["risk"], 5),
+    }
+
+if __name__ == "__main__":
+    main()
