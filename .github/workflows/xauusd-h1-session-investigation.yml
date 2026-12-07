@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/xauusd-h1-session-investigation.yml"
+      - ".github/workflows/xauusd-session-boundary-ab.yml"
 permissions:
   contents: read
 jobs:
