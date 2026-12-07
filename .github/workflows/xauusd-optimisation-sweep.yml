@@ -1,0 +1,79 @@
+name: XAUUSD M15 H1 EMA50 optimisation sweep
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "backtest_m15_regime_filter.py"
+      - ".github/workflows/xauusd-optimisation-sweep.yml"
+permissions:
+  contents: read
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run pre-defined variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_case() {
+            name="$1"; shift
+            echo "===== $name ====="
+            FILTER_MODE=H1_EMA50 OUTPUT_DIR="research-results/$name" "$@" python backtest_m15_regime_filter.py
+          }
+          run_case h1_base env
+          run_case sl_050 env SL_PCT=0.50
+          run_case sl_075 env SL_PCT=0.75
+          run_case sl_125 env SL_PCT=1.25
+          run_case be_075 env BE_R=0.75
+          run_case be_125 env BE_R=1.25
+          run_case trail_100 env ATR_MULTIPLIER=1.0
+          run_case trail_200 env ATR_MULTIPLIER=2.0
+          run_case trail_start_150 env TRAIL_R=1.5
+          run_case atr_10 env ATR_PERIOD=10
+          run_case atr_20 env ATR_PERIOD=20
+          run_case cost_stress env EXTRA_SLIPPAGE_PRICE_PER_SIDE=0.05 COMMISSION_USD_PER_SIDE_PER_LOT=7
+          run_case baseline env FILTER_MODE=BASELINE
+      - name: Build in-sample and out-of-sample comparison
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, json, pathlib
+          root=pathlib.Path("research-results")
+          rows=[]
+          for d in sorted(root.iterdir()):
+              if not d.is_dir() or not (d/"trades.csv").exists(): continue
+              trades=list(csv.DictReader((d/"trades.csv").open()))
+              def stats(sub):
+                  pnl=[float(x["pnl_usd"]) for x in sub]
+                  gp=sum(x for x in pnl if x>0); gl=-sum(x for x in pnl if x<0)
+                  eq=300000/83; peak=eq; dd=0
+                  for x in pnl:
+                      eq+=x; peak=max(peak,eq); dd=max(dd,(peak-eq)/peak if peak>0 else 0)
+                  return {"trades":len(pnl),"net_usd":round(sum(pnl),2),
+                    "profit_factor":round(gp/gl,4) if gl else None,
+                    "win_rate_pct":round(100*sum(x>0 for x in pnl)/len(pnl),2) if pnl else 0,
+                    "closed_equity_max_dd_pct":round(dd*100,2)}
+              ins=[x for x in trades if int(x["year"])<=2017]
+              oos=[x for x in trades if int(x["year"])>=2018]
+              rows.append({"variant":d.name,"in_sample_2006_2017":stats(ins),"out_sample_2018_2025":stats(oos)})
+          (root/"comparison.json").write_text(json.dumps(rows,indent=2))
+          with (root/"comparison.csv").open("w",newline="") as f:
+              w=csv.writer(f); w.writerow(["variant","IS trades","IS net USD","IS PF","OOS trades","OOS net USD","OOS PF","OOS win %","OOS closed DD %"])
+              for r in rows:
+                  a,b=r["in_sample_2006_2017"],r["out_sample_2018_2025"]
+                  w.writerow([r["variant"],a["trades"],a["net_usd"],a["profit_factor"],b["trades"],b["net_usd"],b["profit_factor"],b["win_rate_pct"],b["closed_equity_max_dd_pct"]])
+          print(json.dumps(rows,indent=2))
+          PY
+      - name: Upload research reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-m15-h1-ema50-optimisation-sweep
+          path: research-results/
+          if-no-files-found: error
+          retention-days: 90
