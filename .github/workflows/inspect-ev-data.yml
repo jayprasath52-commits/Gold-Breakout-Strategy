@@ -1,6 +1,11 @@
 name: Inspect EV historical data
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "inspect_ev_data.py"
+      - ".github/workflows/inspect-ev-data.yml"
 permissions:
   contents: read
 jobs:
