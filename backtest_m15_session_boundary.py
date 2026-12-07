@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native M15 close-confirmed XAUUSD breakout backtest using EV Trading Labs M15 bid/ask candles.
+"""Native M15 close-confirmed XAUUSD breakout backtest using EV Trading Labs M15 bid/ask candles. Session-boundary research version.
 Revision: align scheduled 20:00 exits to the 19:45-20:00 M15 close.
 
 Model: fixed GMT+3, native M15 strategy bars, one trade/day,
