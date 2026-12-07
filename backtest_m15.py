@@ -103,7 +103,7 @@ def make_ranges(m30):
     ranges = {}
     for day, bars in by_day.items():
         bars = sorted(bars, key=lambda x: x["dt"])
-        # Seven hours contains fourteen complete 30-minute bars.
+        # Seven hours contains twenty-eight complete 15-minute bars.
         if len(bars) >= MIN_RANGE_BARS:
             ranges[day] = (max(x["high"] for x in bars),
                            min(x["low"] for x in bars))
@@ -195,7 +195,7 @@ def main():
             # Match bot management cadence: revise SL after each completed M15 candle.
             mi = strategy_bar_by_ts.get(x["ts"])
             if mi is not None:
-                b = m30[mi]
+                b = strategy_bars[mi]
                 atr = atrs[mi]
                 if p["side"] == "BUY":
                     p["best"] = max(p["best"], b["high"])
@@ -344,7 +344,7 @@ def main():
             "Native M15 OHLC is used directly; mid is the average of bid and ask OHLC.",
             "Range and ATR use mid prices; BUY entry uses ask and BUY stop/exit uses bid; SELL entry uses bid and SELL stop/exit uses ask.",
             "Breakout fills are approximated at the breakout threshold or a worse opening gap price; intrabar order is unknowable from M15 OHLC.",
-            "Relaxed range sensitivity: require at least 10 of 14 possible M30 bars in 00:00-07:00; missing early-session bars are not reconstructed. This is not an exact match to the live bot, which requires all 14.",
+            "Native M15 sensitivity: require at least 20 of 28 possible M15 bars in 00:00-07:00; missing early-session bars are not reconstructed.",
             "If both range boundaries are touched in the same M15 candle, the day is skipped to avoid guessing which broke first.",
             "If entry and initial stop are both touched in one M15 candle, the stop is assumed hit after entry (conservative).",
             "Stop revisions occur after each completed M15 candle; ATR(14) is calculated on M15.",
