@@ -285,6 +285,7 @@ def main():
 
     equity = STARTING_CAPITAL_INR
     peak = equity
+    min_equity = equity
     max_dd = 0.0
     equity_curve = [{"date": f"{START_YEAR}-01-01", "equity_inr": round(equity, 2), "drawdown_pct": 0.0}]
     yearly = []
@@ -298,12 +299,13 @@ def main():
         for t in year_trades:
             equity += t["pnl_inr"]
             year_pnl += t["pnl_inr"]
+            min_equity = min(min_equity, equity)
             peak = max(peak, equity)
             dd = (peak - equity) / peak if peak > 0 else 0.0
             max_dd = max(max_dd, dd)
             equity_curve.append({"date": t["exit_dt"], "equity_inr": round(equity, 2),
                                  "drawdown_pct": round(dd * 100, 4)})
-        ret = (year_pnl / start_equity * 100) if start_equity != 0 else None
+        ret = (year_pnl / start_equity * 100) if start_equity > 0 else None
         yearly.append({
             "year": year, "trades": len(year_trades),
             "wins": sum(1 for t in year_trades if t["pnl_usd"] > 0),
@@ -321,7 +323,7 @@ def main():
     gross_loss = abs(sum(t["pnl_usd"] for t in losses))
     total_pnl_usd = sum(t["pnl_usd"] for t in trades)
     years = END_YEAR - START_YEAR + 1
-    cagr = ((equity / STARTING_CAPITAL_INR) ** (1 / years) - 1) * 100 if equity > 0 else None
+    cagr = ((equity / STARTING_CAPITAL_INR) ** (1 / years) - 1) * 100 if equity > 0 and min_equity > 0 else None
     summary = {
         "period": f"{START_YEAR}-01-01 to {END_YEAR}-12-31",
         "timezone": "GMT+3 fixed UTC+03:00",
@@ -343,6 +345,10 @@ def main():
         "net_pnl_inr_at_assumed_fx": round(total_pnl_usd * USDINR_ASSUMPTION, 2),
         "starting_capital_inr": STARTING_CAPITAL_INR,
         "ending_equity_inr": round(equity, 2),
+        "minimum_equity_during_test_inr": round(min_equity, 2),
+        "minimum_starting_capital_to_avoid_negative_balance_inr": round(max(0.0, STARTING_CAPITAL_INR - min_equity), 2),
+        "cagr_valid": bool(cagr is not None),
+        "cagr_note": "Not meaningful: fixed-lot equity fell to zero or below." if cagr is None else "Balance remained positive throughout.",
         "fixed_lot_size": LOT_SIZE,
         "contract_oz_per_lot_assumption": OZ_PER_LOT,
         "usd_inr_conversion_assumption": USDINR_ASSUMPTION,
