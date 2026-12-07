@@ -129,7 +129,7 @@ def main():
     coverage = []
     hourly = defaultdict(int)
     day_counts = defaultdict(int)
-    for b in m30:
+    for b in strategy_bars:
         if START_YEAR <= b["day"].year <= END_YEAR:
             hourly[(b["day"].year, b["dt"].hour)] += 1
             if RANGE_START_HOUR <= b["dt"].hour < RANGE_END_HOUR:
