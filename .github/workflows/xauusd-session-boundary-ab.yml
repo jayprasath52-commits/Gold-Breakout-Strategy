@@ -24,6 +24,10 @@ jobs:
           for mode in FIXED_00_07 FIXED_01_07 SESSION_RELATIVE_7H; do
             RANGE_MODE="$mode" FILTER_MODE=BASELINE OUTPUT_DIR="research-session/$mode" python backtest_m15_session_boundary.py
           done
+          for filter in BASELINE H1_EMA50; do
+            RANGE_MODE=FIXED_01_07 FILTER_MODE="$filter" OUTPUT_DIR="research-session/01_07_$filter" python backtest_m15_session_boundary.py
+          done
+          RANGE_MODE=FIXED_01_07 FILTER_MODE=H1_EMA50 EXTRA_SLIPPAGE_PRICE_PER_SIDE=0.05 COMMISSION_USD_PER_SIDE_PER_LOT=7 OUTPUT_DIR=research-session/01_07_H1_EMA50_COST_STRESS python backtest_m15_session_boundary.py
       - name: Build comparison and coverage report
         run: |
           python - <<'PY'
