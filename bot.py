@@ -1,4 +1,4 @@
-import json, logging, os, time
+import json, logging, os, sys, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -181,4 +181,73 @@ def main():
         except KeyboardInterrupt:log.info("Stopped");break
         except Exception as e:log.warning("Cycle error: %s",e);time.sleep(max(POLL,5))
 
-if __name__=="__main__":main()
+def run_once():
+    """Run one scheduled monitoring cycle; state is restored between GitHub Actions runs."""
+    if not TOKEN or not CHAT:
+        raise SystemExit("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID as repository Actions secrets")
+    if not START<END<CLOSE:
+        raise SystemExit("Require range start < range end < close hour")
+    st=load()
+    q=get_quote()
+    bars=get_bars()
+    n=localnow()
+    day=n.date()
+    if st.get("date")!=day.isoformat():
+        st.update({"date":day.isoformat(),"plan_sent":False})
+        save(st)
+    rng=get_range(bars,day)
+    if rng and not st.get("plan_sent") and END<=n.hour<CLOSE:
+        send_plan(st,day,*rng)
+    if st.get("position"):
+        manage(st,q,bars,day)
+        if st.get("position"):
+            live_pnl(st,q)
+    elif rng and st.get("traded_date")!=day.isoformat() and END<=n.hour<CLOSE:
+        hi,lo=rng
+        if float(q["ask"])>=hi:
+            open_signal(st,"BUY",float(q["ask"]),day)
+        elif float(q["bid"])<=lo:
+            open_signal(st,"SELL",float(q["bid"]),day)
+    save(st)
+    log.info("Scheduled check completed at %s GMT+3; range=%s; position=%s",
+             n.strftime("%Y-%m-%d %H:%M:%S"), bool(rng), bool(st.get("position")))
+
+def main():
+    if "--once" in sys.argv:
+        try:
+            run_once()
+        except Exception:
+            log.exception("Scheduled monitoring cycle failed")
+            raise
+        return
+
+    if not TOKEN or not CHAT:
+        raise SystemExit("Fill TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env")
+    if not START<END<CLOSE:
+        raise SystemExit("Require range start < range end < close hour")
+    st,bars,last_fetch=load(),[],0
+    send(f"✅ Gold breakout notifier online\\nBiQuote {SYMBOL} | M30 | GMT+3\\nRange {START:02d}:00–{END:02d}:00 | Trade {END:02d}:00–{CLOSE:02d}:00\\nNo fixed target | Alerts only; no orders")
+    while True:
+        try:
+            q=get_quote(); n=localnow(); day=n.date()
+            if st.get("date")!=day.isoformat():
+                st.update({"date":day.isoformat(),"plan_sent":False});save(st)
+            if time.time()-last_fetch>=30:bars,last_fetch=get_bars(),time.time()
+            rng=get_range(bars,day)
+            if rng and not st.get("plan_sent") and END<=n.hour<CLOSE:send_plan(st,day,*rng)
+            if st.get("position"):
+                manage(st,q,bars,day);live_pnl(st,q)
+            elif rng and st.get("traded_date")!=day.isoformat() and END<=n.hour<CLOSE:
+                hi,lo=rng
+                if float(q["ask"])>=hi:open_signal(st,"BUY",float(q["ask"]),day)
+                elif float(q["bid"])<=lo:open_signal(st,"SELL",float(q["bid"]),day)
+            time.sleep(POLL)
+        except KeyboardInterrupt:
+            log.info("Stopped")
+            break
+        except Exception as e:
+            log.warning("Cycle error: %s",e)
+            time.sleep(max(POLL,5))
+
+if __name__=="__main__":
+    main()
