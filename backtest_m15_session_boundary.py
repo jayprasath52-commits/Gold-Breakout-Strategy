@@ -18,11 +18,12 @@ from pathlib import Path
 
 ARCHIVE = Path("evtradelabs-data-2026-12-07.zip")
 FILTER_MODE = os.environ.get("FILTER_MODE", "BASELINE").upper()
-OUT = Path(os.environ.get("OUTPUT_DIR", f"backtest-results-session/{RANGE_MODE}_{FILTER_MODE}"))
+OUT = Path(os.environ.get("OUTPUT_DIR", "backtest-results-session"))
 START_YEAR = int(os.environ.get("START_YEAR", "2006"))
 END_YEAR = int(os.environ.get("END_YEAR", "2025"))
 UTC_PLUS_3 = timezone(timedelta(hours=3), name="GMT+3")
 RANGE_MODE = os.environ.get("RANGE_MODE", "FIXED_00_07").upper()
+OUT = Path(os.environ.get("OUTPUT_DIR", f"backtest-results-session/{RANGE_MODE}_{FILTER_MODE}"))
 RANGE_START_HOUR = int(os.environ.get("RANGE_START_HOUR", "0"))
 RANGE_END_HOUR = int(os.environ.get("RANGE_END_HOUR", "7"))
 CLOSE_HOUR = int(os.environ.get("CLOSE_HOUR", "20"))
