@@ -140,6 +140,32 @@ def main():
     ranges = make_ranges(m30)
     m30_by_last_ts = {b["m15_last_ts"]: i for i, b in enumerate(m30)}
 
+    # Diagnose whether the historical feed actually supplies the configured
+    # 00:00-07:00 GMT+3 opening range for each calendar year.
+    coverage = []
+    hourly = defaultdict(int)
+    day_counts = defaultdict(int)
+    for b in m30:
+        if START_YEAR <= b["day"].year <= END_YEAR:
+            hourly[(b["day"].year, b["dt"].hour)] += 1
+            if RANGE_START_HOUR <= b["dt"].hour < RANGE_END_HOUR:
+                day_counts[b["day"]] += 1
+    for year in range(START_YEAR, END_YEAR + 1):
+        counts = [n for d, n in day_counts.items() if d.year == year]
+        coverage.append({
+            "year": year,
+            "m30_bars_00_07": sum(hourly[(year, h)] for h in range(RANGE_START_HOUR, RANGE_END_HOUR)),
+            "days_with_any_range_bars": len(counts),
+            "days_with_14_or_more_range_bars": sum(1 for n in counts if n >= 14),
+            "min_bars_on_days_with_data": min(counts) if counts else 0,
+            "max_bars_on_days_with_data": max(counts) if counts else 0,
+            "valid_ranges_used": sum(1 for d in ranges if d.year == year),
+        })
+    write_csv(OUT / "coverage_by_year.csv", coverage, list(coverage[0].keys()))
+    print("COVERAGE_BY_YEAR")
+    for item in coverage:
+        print(item)
+
     trades = []
     traded_days = set()
     position = None
