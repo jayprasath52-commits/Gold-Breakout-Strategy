@@ -1,0 +1,61 @@
+name: XAUUSD M15 session-boundary A-B research
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/xauusd-session-boundary-ab.yml"
+      - "backtest_m15_session_boundary.py"
+permissions:
+  contents: read
+jobs:
+  session-ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run complete-range session variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in FIXED_00_07 FIXED_01_07 SESSION_RELATIVE_7H; do
+            RANGE_MODE="$mode" FILTER_MODE=BASELINE OUTPUT_DIR="research-session/$mode" python backtest_m15_session_boundary.py
+          done
+      - name: Build comparison and coverage report
+        run: |
+          python - <<'PY'
+          import csv, json, pathlib
+          root=pathlib.Path("research-session")
+          rows=[]
+          for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+            summary=json.loads((folder/"backtest_summary.json").read_text())
+            yearly=list(csv.DictReader((folder/"yearly_pnl.csv").open()))
+            coverage=list(csv.DictReader((folder/"coverage_by_year.csv").open()))
+            rows.append({
+              "variant":folder.name,"trades":summary["trades"],
+              "valid_range_days":summary["trading_days_with_valid_range"],
+              "net_usd":summary["net_pnl_usd"],"profit_factor":summary["profit_factor"],
+              "win_rate_pct":summary["win_rate_pct"],"max_closed_equity_dd_pct":summary["max_drawdown_pct"],
+              "cagr_pct":summary["cagr_pct"],"ending_equity_inr":summary["ending_equity_inr"],
+              "minimum_equity_inr":summary["minimum_equity_during_test_inr"],
+              "positive_years":sum(float(x["pnl_usd"])>0 for x in yearly),
+              "negative_years":sum(float(x["pnl_usd"])<0 for x in yearly),
+              "2006_2011_pnl_usd":round(sum(float(x["pnl_usd"]) for x in yearly if 2006<=int(x["year"])<=2011),2),
+              "2012_2025_pnl_usd":round(sum(float(x["pnl_usd"]) for x in yearly if 2012<=int(x["year"])<=2025),2),
+              "coverage_years":len(coverage)
+            })
+          (root/"session_variant_comparison.json").write_text(json.dumps(rows,indent=2))
+          with (root/"session_variant_comparison.csv").open("w",newline="") as f:
+            w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
+          print(json.dumps(rows,indent=2))
+          PY
+      - name: Upload session research
+        uses: actions/upload-artifact@v4
+        with:
+          name: xauusd-m15-session-boundary-ab
+          path: research-session/
+          if-no-files-found: error
+          retention-days: 90
