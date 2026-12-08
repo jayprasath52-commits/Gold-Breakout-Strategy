@@ -3,9 +3,9 @@ name: XAUUSD 5-minute Telegram monitor
 on:
   schedule:
     # GMT+3 session 07:00-20:00 = UTC 04:00-17:00.
-    # Offset from minute 0 to reduce top-of-hour scheduling congestion.
-    - cron: "2-57/5 4-16 * * *"
-    - cron: "2 17 * * *"
+    # Run every five minutes, including the 20:00 GMT+3 time-exit check.
+    - cron: "*/5 4-16 * * *"
+    - cron: "0 17 * * *"
   workflow_dispatch:
     inputs:
       send_test:
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -89,6 +89,20 @@ jobs:
           QUOTE_MAX_AGE_SECONDS: "90"
           LOG_LEVEL: INFO
         run: python bot.py --once
+
+
+      - name: Notify Telegram if monitoring run fails
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            curl --fail --silent --show-error \
+              -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=⚠️ XAUUSD monitor failed. Check GitHub Actions run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi
 
       - name: Save strategy state for the next scheduled run
         if: always()
