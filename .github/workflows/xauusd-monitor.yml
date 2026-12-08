@@ -1,6 +1,9 @@
 name: XAUUSD 5-minute Telegram monitor
 
 on:
+  push:
+    paths:
+      - '.github/workflows/xauusd-monitor.yml'
   schedule:
     # GMT+3 session 07:00-20:00 = UTC 04:00-17:00.
     # Run every five minutes, including the 20:00 GMT+3 time-exit check.
