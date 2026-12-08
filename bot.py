@@ -58,10 +58,39 @@ def get_bars():
             x=dict(b); x["_dt"]=parse_dt(x["openTime"]).astimezone(TZ); out.append(x)
     return sorted(out,key=lambda x:x["_dt"])
 
+def get_range_status(bars,day):
+    """Return a range only when every expected completed M30 slot is present."""
+    expected=[]
+    cursor=datetime(day.year,day.month,day.day,START,0,tzinfo=TZ)
+    finish=datetime(day.year,day.month,day.day,END,0,tzinfo=TZ)
+    while cursor<finish:
+        expected.append(cursor)
+        cursor += timedelta(minutes=30)
+    by_time={b["_dt"]:b for b in bars
+             if b["_dt"].date()==day and START<=b["_dt"].hour<END}
+    missing=[t for t in expected if t not in by_time]
+    if missing:
+        return None,len(by_time),missing
+    rr=[by_time[t] for t in expected]
+    return (max(float(x["high"]) for x in rr),
+            min(float(x["low"]) for x in rr)),len(rr),[]
+
 def get_range(bars,day):
-    rr=[b for b in bars if b["_dt"].date()==day and START<=b["_dt"].hour<END]
-    if len(rr)<(END-START)*2: return None
-    return max(float(x["high"]) for x in rr),min(float(x["low"]) for x in rr)
+    # Keep the strategy conservative: never create a range from incomplete candles.
+    return get_range_status(bars,day)[0]
+
+def notify_incomplete_range(st,day,count,missing):
+    if st.get("range_warning_sent")==day.isoformat():
+        return
+    missing_text=", ".join(t.strftime("%H:%M") for t in missing[:6])
+    if len(missing)>6:
+        missing_text += f" (+{len(missing)-6} more)"
+    send(f"⚠️ XAUUSD RANGE DATA INCOMPLETE | M30 | GMT+3\\nDate: {day}\\n"
+         f"Received {count}/{(END-START)*2} expected closed candles for {START:02d}:00–{END:02d}:00.\\n"
+         f"Missing candle starts: {missing_text or 'unknown'}.\\n"
+         "No plan or breakout signals will be generated until the full range is available.")
+    st["range_warning_sent"]=day.isoformat()
+    save(st)
 
 def get_atr(bars):
     trs=[]
@@ -170,9 +199,11 @@ def run_once():
     n=localnow()
     day=n.date()
     if st.get("date")!=day.isoformat():
-        st.update({"date":day.isoformat(),"plan_sent":False})
+        st.update({"date":day.isoformat(),"plan_sent":False,"range_warning_sent":None})
         save(st)
-    rng=get_range(bars,day)
+    rng,count,missing=get_range_status(bars,day)
+    if not rng and END<=n.hour<CLOSE:
+        notify_incomplete_range(st,day,count,missing)
     if rng and not st.get("plan_sent") and END<=n.hour<CLOSE:
         send_plan(st,day,*rng)
     if st.get("position"):
@@ -210,7 +241,8 @@ def main():
             if st.get("date")!=day.isoformat():
                 st.update({"date":day.isoformat(),"plan_sent":False});save(st)
             if time.time()-last_fetch>=30:bars,last_fetch=get_bars(),time.time()
-            rng=get_range(bars,day)
+            rng,count,missing=get_range_status(bars,day)
+            if not rng and END<=n.hour<CLOSE:notify_incomplete_range(st,day,count,missing)
             if rng and not st.get("plan_sent") and END<=n.hour<CLOSE:send_plan(st,day,*rng)
             if st.get("position"):
                 manage(st,q,bars,day);live_pnl(st,q)
