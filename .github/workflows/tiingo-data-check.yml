@@ -134,29 +134,42 @@ jobs:
           expected_start = {datetime.combine(target_day, time(0, 0)) + timedelta(minutes=30*i) for i in range(14)}
           expected_end = {x + timedelta(minutes=30) for x in expected_start}
           observed_set = set(observed)
+          # Limit the count check to the requested 00:00-07:00 window;
+          # the API also returns the rest of the trading day.
+          in_range_start = observed_set.intersection(expected_start)
+          in_range_end = observed_set.intersection(expected_end)
           start_missing = sorted(expected_start - observed_set)
           end_missing = sorted(expected_end - observed_set)
           if expected_start.issubset(observed_set):
               timestamp_convention = "bar-start"
+              in_range = in_range_start
               missing = start_missing
           elif expected_end.issubset(observed_set):
               timestamp_convention = "bar-end"
+              in_range = in_range_end
               missing = end_missing
           else:
-              missing = start_missing if len(start_missing) <= len(end_missing) else end_missing
+              # Select the timestamp convention with fewer missing slots.
+              if len(start_missing) <= len(end_missing):
+                  in_range = in_range_start
+                  missing = start_missing
+                  timestamp_convention = "bar-start (incomplete)"
+              else:
+                  in_range = in_range_end
+                  missing = end_missing
+                  timestamp_convention = "bar-end (incomplete)"
               sample = ", ".join(x.strftime("%H:%M") for x in sorted(observed_set)[:20]) or "none"
               missing_text = ", ".join(x.strftime("%H:%M") for x in missing)
               raise SystemExit(
                   f"M30 RANGE INCOMPLETE for {target_day} GMT+3: "
-                  f"observed {len(observed_set)} unique timestamps; "
-                  f"missing expected slots (start/end labeling considered): {missing_text}. "
-                  f"Observed sample: {sample}. No candles were filled or fabricated."
+                  f"observed {len(in_range)}/14 range slots; "
+                  f"missing: {missing_text}. "
+                  f"Observed day sample: {sample}. No candles were filled or fabricated."
               )
 
-          if len(observed_set) != 14:
+          if len(in_range) != 14:
               raise SystemExit(
-                  f"M30 range has extra/duplicate timestamps for {target_day}: "
-                  f"{len(observed)} rows, {len(observed_set)} unique. Expected exactly 14."
+                  f"M30 range has {len(in_range)} unique timestamps for {target_day}; expected exactly 14."
               )
 
           print(f"M30 range completeness: PASS | date={target_day} GMT+3 | 14/14 candles")
