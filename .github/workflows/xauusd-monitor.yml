@@ -81,6 +81,7 @@ jobs:
           STRATEGY_TIMEZONE: Etc/GMT-3
           RANGE_START_HOUR: "0"
           RANGE_END_HOUR: "7"
+          RANGE_SKIP_TIMES: "01:30"
           CLOSE_HOUR: "20"
           SL_PCT: "1.0"
           BE_TRIGGER_R: "1.0"
