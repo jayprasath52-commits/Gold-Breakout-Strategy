@@ -10,6 +10,7 @@ BASE = os.getenv("BIQUOTE_BASE_URL", "https://biquote.io").rstrip("/")
 SYMBOL = os.getenv("SYMBOL", "XAUUSD")
 TZ = ZoneInfo(os.getenv("STRATEGY_TIMEZONE", "Etc/GMT-3"))
 START, END, CLOSE = (int(os.getenv(k, d)) for k, d in [("RANGE_START_HOUR","0"),("RANGE_END_HOUR","7"),("CLOSE_HOUR","20")])
+SKIP_RANGE_TIMES = {tuple(map(int, item.strip().split(":"))) for item in os.getenv("RANGE_SKIP_TIMES", "01:30").split(",") if item.strip()}
 SL_PCT = float(os.getenv("SL_PCT","1"))
 BE_R, TRAIL_R = float(os.getenv("BE_TRIGGER_R","1")), float(os.getenv("TRAIL_START_R","1"))
 ATR_N, ATR_MULT = int(os.getenv("ATR_PERIOD","14")), float(os.getenv("ATR_MULTIPLIER","1.5"))
@@ -58,25 +59,30 @@ def get_bars():
             x=dict(b); x["_dt"]=parse_dt(x["openTime"]).astimezone(TZ); out.append(x)
     return sorted(out,key=lambda x:x["_dt"])
 
-def get_range_status(bars,day):
-    """Return a range only when every expected completed M30 slot is present."""
+def expected_range_slots(day):
     expected=[]
     cursor=datetime(day.year,day.month,day.day,START,0,tzinfo=TZ)
     finish=datetime(day.year,day.month,day.day,END,0,tzinfo=TZ)
     while cursor<finish:
-        expected.append(cursor)
+        if (cursor.hour,cursor.minute) not in SKIP_RANGE_TIMES:
+            expected.append(cursor)
         cursor += timedelta(minutes=30)
+    return expected
+
+def get_range_status(bars,day):
+    """Build the range from real candles, excluding only configured unavailable slots."""
+    expected=expected_range_slots(day)
     by_time={b["_dt"]:b for b in bars
-             if b["_dt"].date()==day and START<=b["_dt"].hour<END}
+             if b["_dt"].date()==day and START<=b["_dt"].hour<END
+             and (b["_dt"].hour,b["_dt"].minute) not in SKIP_RANGE_TIMES}
     missing=[t for t in expected if t not in by_time]
     if missing:
-        return None,len(by_time),missing
+        return None,len(expected)-len(missing),missing
     rr=[by_time[t] for t in expected]
     return (max(float(x["high"]) for x in rr),
             min(float(x["low"]) for x in rr)),len(rr),[]
 
 def get_range(bars,day):
-    # Keep the strategy conservative: never create a range from incomplete candles.
     return get_range_status(bars,day)[0]
 
 def notify_incomplete_range(st,day,count,missing):
@@ -85,10 +91,11 @@ def notify_incomplete_range(st,day,count,missing):
     missing_text=", ".join(t.strftime("%H:%M") for t in missing[:6])
     if len(missing)>6:
         missing_text += f" (+{len(missing)-6} more)"
+    expected_count=len(expected_range_slots(day))
     send(f"⚠️ XAUUSD RANGE DATA INCOMPLETE | M30 | GMT+3\\nDate: {day}\\n"
-         f"Received {count}/{(END-START)*2} expected closed candles for {START:02d}:00–{END:02d}:00.\\n"
-         f"Missing candle starts: {missing_text or 'unknown'}.\\n"
-         "No plan or breakout signals will be generated until the full range is available.")
+         f"Received {count}/{expected_count} required closed candles for {START:02d}:00–{END:02d}:00.\\n"
+         f"Missing required candle starts: {missing_text or 'unknown'}.\\n"
+         "The configured 01:30 candle is excluded; no candle is fabricated.")
     st["range_warning_sent"]=day.isoformat()
     save(st)
 
