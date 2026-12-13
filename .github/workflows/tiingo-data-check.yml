@@ -1,0 +1,74 @@
+name: Tiingo XAUUSD data check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-tiingo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify Tiingo XAUUSD quote and M30 history
+        env:
+          TIINGO_API_TOKEN: ${{ secrets.TIINGO_API_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import datetime, timezone
+          import requests
+
+          token = os.environ.get("TIINGO_API_TOKEN", "").strip()
+          if not token:
+              raise SystemExit("TIINGO_API_TOKEN secret is missing or empty.")
+
+          headers = {"Authorization": f"Token {token}", "Content-Type": "application/json"}
+          base = "https://api.tiingo.com/tiingo/fx/xauusd"
+          session = requests.Session()
+
+          quote_response = session.get(f"{base}/top", headers=headers, timeout=20)
+          if quote_response.status_code in (401, 403):
+              raise SystemExit(f"Tiingo authentication/permission failed: HTTP {quote_response.status_code}")
+          quote_response.raise_for_status()
+          quote_data = quote_response.json()
+          quote = quote_data[0] if isinstance(quote_data, list) and quote_data else quote_data
+          required_quote = ("bidPrice", "askPrice", "quoteTimestamp")
+          if not isinstance(quote, dict) or any(k not in quote for k in required_quote):
+              raise SystemExit("Quote endpoint responded, but the XAUUSD quote schema was unexpected.")
+          bid, ask = float(quote["bidPrice"]), float(quote["askPrice"])
+          if bid <= 0 or ask <= 0 or ask < bid:
+              raise SystemExit("XAUUSD quote values failed basic validation.")
+          stamp = datetime.fromisoformat(str(quote["quoteTimestamp"]).replace("Z", "+00:00"))
+          age = (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
+
+          history_response = session.get(
+              f"{base}/prices",
+              headers=headers,
+              params={"startDate": "2026-12-11", "resampleFreq": "30min"},
+              timeout=30,
+          )
+          if history_response.status_code in (401, 403):
+              raise SystemExit(f"Tiingo history authentication/permission failed: HTTP {history_response.status_code}")
+          history_response.raise_for_status()
+          history = history_response.json()
+          if isinstance(history, dict):
+              history = history.get("data", history.get("prices", []))
+          if not isinstance(history, list) or not history:
+              raise SystemExit("Tiingo returned no XAUUSD 30-minute historical bars for the test date.")
+          required_bar = ("date", "open", "high", "low", "close")
+          if any(not isinstance(bar, dict) or any(k not in bar for k in required_bar) for bar in history):
+              raise SystemExit("M30 history responded, but the candle schema was unexpected.")
+
+          print("Tiingo API authentication: PASS")
+          print(f"XAUUSD quote schema: PASS | bid={bid:.3f} ask={ask:.3f}")
+          print(f"Quote timestamp: {quote['quoteTimestamp']} | age={age:.0f}s")
+          print(f"XAUUSD 30-minute history: PASS | bars returned={len(history)}")
+          print("Note: quote freshness is reported separately; markets may be closed during this manual test.")
+          PY
