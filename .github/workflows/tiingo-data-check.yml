@@ -21,18 +21,37 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install requests
 
-      - name: Verify Tiingo XAUUSD quote and M30 history
+      - name: Verify Tiingo quote freshness and complete M30 range
         env:
           TIINGO_API_TOKEN: ${{ secrets.TIINGO_API_TOKEN }}
         run: |
           python - <<'PY'
           import os
-          from datetime import datetime, timezone
+          from datetime import datetime, timedelta, time, timezone
+          from zoneinfo import ZoneInfo
           import requests
 
           token = os.environ.get("TIINGO_API_TOKEN", "").strip()
           if not token:
               raise SystemExit("TIINGO_API_TOKEN secret is missing or empty.")
+
+          UTC = timezone.utc
+          STRATEGY_TZ = timezone(timedelta(hours=3))  # Fixed GMT+3, no DST
+          NEW_YORK = ZoneInfo("America/New_York")
+          now_utc = datetime.now(UTC)
+          now_strategy = now_utc.astimezone(STRATEGY_TZ)
+          now_et = now_utc.astimezone(NEW_YORK)
+
+          # Tiingo documents its FX feed hours as Sunday 20:00 ET to Friday 17:00 ET.
+          et_time = now_et.time().replace(tzinfo=None)
+          if now_et.weekday() == 6:
+              market_open = et_time >= time(20, 0)
+          elif now_et.weekday() == 4:
+              market_open = et_time < time(17, 0)
+          elif now_et.weekday() == 5:
+              market_open = False
+          else:
+              market_open = True
 
           headers = {"Authorization": f"Token {token}", "Content-Type": "application/json"}
           base = "https://api.tiingo.com/tiingo/fx/xauusd"
@@ -40,23 +59,49 @@ jobs:
 
           quote_response = session.get(f"{base}/top", headers=headers, timeout=20)
           if quote_response.status_code in (401, 403):
-              raise SystemExit(f"Tiingo authentication/permission failed: HTTP {quote_response.status_code}")
+              raise SystemExit(f"Tiingo quote authentication/permission failed: HTTP {quote_response.status_code}")
           quote_response.raise_for_status()
           quote_data = quote_response.json()
           quote = quote_data[0] if isinstance(quote_data, list) and quote_data else quote_data
           required_quote = ("bidPrice", "askPrice", "quoteTimestamp")
           if not isinstance(quote, dict) or any(k not in quote for k in required_quote):
               raise SystemExit("Quote endpoint responded, but the XAUUSD quote schema was unexpected.")
+
           bid, ask = float(quote["bidPrice"]), float(quote["askPrice"])
           if bid <= 0 or ask <= 0 or ask < bid:
               raise SystemExit("XAUUSD quote values failed basic validation.")
           stamp = datetime.fromisoformat(str(quote["quoteTimestamp"]).replace("Z", "+00:00"))
-          age = (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
+          if stamp.tzinfo is None:
+              raise SystemExit("Quote timestamp has no timezone; cannot validate freshness.")
+          age = (now_utc - stamp.astimezone(UTC)).total_seconds()
+          if age < -30:
+              raise SystemExit(f"Quote timestamp is unexpectedly in the future ({age:.0f}s).")
+          if market_open and age > 90:
+              raise SystemExit(f"STALE LIVE QUOTE: market is open but quote age is {age:.0f}s (limit 90s).")
 
+          print("Tiingo API authentication and quote schema: PASS")
+          print(f"XAUUSD bid={bid:.3f} ask={ask:.3f}")
+          print(f"Quote timestamp={stamp.isoformat()} | age={age:.0f}s")
+          print(f"Tiingo FX market status={'OPEN' if market_open else 'CLOSED'} (America/New_York clock)")
+          if market_open:
+              print("Live quote freshness: PASS (<= 90 seconds)")
+          else:
+              print("Live quote freshness: NOT TESTED because Tiingo FX market is closed.")
+
+          # Monday's 00:00-07:00 GMT+3 range overlaps Tiingo's Sunday 20:00 ET
+          # weekly opening, so it cannot contain all 14 candles. Validate the
+          # latest completed Tue-Fri full range instead; never synthesize bars.
+          target_day = now_strategy.date()
+          if now_strategy.time() < time(7, 0):
+              target_day -= timedelta(days=1)
+          while target_day.weekday() not in (1, 2, 3, 4):
+              target_day -= timedelta(days=1)
+
+          start_day = target_day - timedelta(days=1)
           history_response = session.get(
               f"{base}/prices",
               headers=headers,
-              params={"startDate": "2026-12-11", "resampleFreq": "30min"},
+              params={"startDate": start_day.isoformat(), "resampleFreq": "30min"},
               timeout=30,
           )
           if history_response.status_code in (401, 403):
@@ -66,14 +111,55 @@ jobs:
           if isinstance(history, dict):
               history = history.get("data", history.get("prices", []))
           if not isinstance(history, list) or not history:
-              raise SystemExit("Tiingo returned no XAUUSD 30-minute historical bars for the test date.")
+              raise SystemExit("Tiingo returned no XAUUSD M30 history.")
+
           required_bar = ("date", "open", "high", "low", "close")
           if any(not isinstance(bar, dict) or any(k not in bar for k in required_bar) for bar in history):
               raise SystemExit("M30 history responded, but the candle schema was unexpected.")
 
-          print("Tiingo API authentication: PASS")
-          print(f"XAUUSD quote schema: PASS | bid={bid:.3f} ask={ask:.3f}")
-          print(f"Quote timestamp: {quote['quoteTimestamp']} | age={age:.0f}s")
-          print(f"XAUUSD 30-minute history: PASS | bars returned={len(history)}")
-          print("Note: quote freshness is reported separately; markets may be closed during this manual test.")
+          # Compare in fixed GMT+3. Support either start-stamped or end-stamped
+          # 30-minute candles, but require one complete, internally consistent set.
+          observed = []
+          for bar in history:
+              dt = datetime.fromisoformat(str(bar["date"]).replace("Z", "+00:00"))
+              if dt.tzinfo is None:
+                  raise SystemExit("M30 candle timestamp has no timezone.")
+              local_dt = dt.astimezone(STRATEGY_TZ)
+              if local_dt.date() == target_day:
+                  observed.append(local_dt.replace(tzinfo=None))
+              o, h, l, c = (float(bar[k]) for k in ("open", "high", "low", "close"))
+              if min(o, h, l, c) <= 0 or h < max(o, c, l) or l > min(o, c, h):
+                  raise SystemExit("M30 candle failed OHLC sanity validation.")
+
+          expected_start = {datetime.combine(target_day, time(0, 0)) + timedelta(minutes=30*i) for i in range(14)}
+          expected_end = {x + timedelta(minutes=30) for x in expected_start}
+          observed_set = set(observed)
+          start_missing = sorted(expected_start - observed_set)
+          end_missing = sorted(expected_end - observed_set)
+          if expected_start.issubset(observed_set):
+              timestamp_convention = "bar-start"
+              missing = start_missing
+          elif expected_end.issubset(observed_set):
+              timestamp_convention = "bar-end"
+              missing = end_missing
+          else:
+              missing = start_missing if len(start_missing) <= len(end_missing) else end_missing
+              sample = ", ".join(x.strftime("%H:%M") for x in sorted(observed_set)[:20]) or "none"
+              missing_text = ", ".join(x.strftime("%H:%M") for x in missing)
+              raise SystemExit(
+                  f"M30 RANGE INCOMPLETE for {target_day} GMT+3: "
+                  f"observed {len(observed_set)} unique timestamps; "
+                  f"missing expected slots (start/end labeling considered): {missing_text}. "
+                  f"Observed sample: {sample}. No candles were filled or fabricated."
+              )
+
+          if len(observed_set) != 14:
+              raise SystemExit(
+                  f"M30 range has extra/duplicate timestamps for {target_day}: "
+                  f"{len(observed)} rows, {len(observed_set)} unique. Expected exactly 14."
+              )
+
+          print(f"M30 range completeness: PASS | date={target_day} GMT+3 | 14/14 candles")
+          print(f"Timestamp convention detected: {timestamp_convention}")
+          print("Monday range handling: Monday is excluded from full-range validation because the weekly feed opens during that window.")
           PY
