@@ -1,15 +1,11 @@
 name: XAUUSD 5-minute Telegram monitor
 
 on:
-  push:
-    paths:
-      - '.github/workflows/xauusd-monitor.yml'
-      - 'bot.py'
   schedule:
-    # GMT+3 session 07:00-20:00 = UTC 04:00-17:00.
+    # Weekdays only (Monday-Friday). GMT+3 session 07:00-20:00 = UTC 04:00-17:00.
     # Run every five minutes, including the 20:00 GMT+3 time-exit check.
-    - cron: "*/5 4-16 * * *"
-    - cron: "0 17 * * *"
+    - cron: "*/5 4-16 * * 1-5"
+    - cron: "0 17 * * 1-5"
   workflow_dispatch:
     inputs:
       send_test:
