@@ -70,13 +70,19 @@ def expected_range_slots(day):
     return expected
 
 def get_range_status(bars,day):
-    """Build the range from real candles, excluding only configured unavailable slots."""
+    """Build range from real candles; Monday permits a leading reopening gap."""
     expected=expected_range_slots(day)
     by_time={b["_dt"]:b for b in bars
              if b["_dt"].date()==day and START<=b["_dt"].hour<END
              and (b["_dt"].hour,b["_dt"].minute) not in SKIP_RANGE_TIMES}
+    # Monday weekly reopening: allow only a leading gap, never internal or trailing gaps.
+    if day.weekday()==0 and by_time:
+        first=min(by_time)
+        expected=[t for t in expected if t>=first]
+        log.info("Monday range starts at first observed candle %s GMT+3", first.strftime("%H:%M"))
     missing=[t for t in expected if t not in by_time]
-    if missing:
+    log.info("Range validation %s: received=%d required=%d missing=%s", day, len(expected)-len(missing), len(expected), ",".join(t.strftime("%H:%M") for t in missing) or "none")
+    if missing or not expected:
         return None,len(expected)-len(missing),missing
     rr=[by_time[t] for t in expected]
     return (max(float(x["high"]) for x in rr),
@@ -91,7 +97,7 @@ def notify_incomplete_range(st,day,count,missing):
     missing_text=", ".join(t.strftime("%H:%M") for t in missing[:6])
     if len(missing)>6:
         missing_text += f" (+{len(missing)-6} more)"
-    expected_count=len(expected_range_slots(day))
+    expected_count=count+len(missing)
     send(f"⚠️ XAUUSD RANGE DATA INCOMPLETE | M30 | GMT+3\\nDate: {day}\\n"
          f"Received {count}/{expected_count} required closed candles for {START:02d}:00–{END:02d}:00.\\n"
          f"Missing required candle starts: {missing_text or 'unknown'}.\\n"
