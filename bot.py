@@ -140,9 +140,9 @@ def send_plan(st,day,hi,lo):
 def open_signal(st,side,px,day):
     sl=px*(1-SL_PCT/100) if side=="BUY" else px*(1+SL_PCT/100)
     st["position"]={"side":side,"entry":px,"sl":sl,"risk":abs(px-sl),"best":px,
-        "tag":"INITIAL SL","last_pnl":0,"last_bar":None}
+        "tag":"INITIAL SL","planned_basis":True,"last_pnl":0,"last_bar":None}
     st["traded_date"]=day.isoformat(); save(st)
-    send(f"🚀 XAUUSD ENTRY | 30M\nDirection: {side}\nActual reference entry: {fmt(px)}\n"
+    send(f"🚀 XAUUSD ENTRY | 30M\nDirection: {side}\nPlanned breakout entry: {fmt(px)}\n"
          f"Initial SL: {fmt(sl)}\nTime: {localnow():%Y-%m-%d %H:%M:%S} GMT+3\nNo fixed target")
 
 def close_signal(st,px,reason):
@@ -197,7 +197,7 @@ def live_pnl(st,q):
     if not p or int(time.time()//PNL_EVERY)==int(p.get("last_pnl",0)//PNL_EVERY):return
     value=pnl(p,float(q["mid"]));p["last_pnl"]=time.time();save(st)
     money=("$" + f"{value:,.2f}")
-    send(f"📊 XAUUSD LIVE P&L | 30M\nDirection: {p['side']}\nCurrent price: {fmt(float(q['mid']))}\n"
+    send(f"📊 XAUUSD LIVE P&L | 30M\nDirection: {p['side']}\nReference entry: {fmt(p['entry'])}\nCurrent price: {fmt(float(q['mid']))}\n"
          f"Floating estimated P&L: {money}\nActive SL: {fmt(p['sl'])} ({p['tag']})\nLot reference: {LOTS:g}")
 
 def waiting_update(st,q,hi,lo):
@@ -231,15 +231,25 @@ def run_once():
     if rng and not st.get("plan_sent") and END<=n.hour<CLOSE:
         send_plan(st,day,*rng)
     if st.get("position"):
+        p=st["position"]
+        if rng and st.get("traded_date")==day.isoformat() and not p.get("planned_basis"):
+            reference=rng[0] if p["side"]=="BUY" else rng[1]
+            p["entry"]=reference
+            initial=reference*(1-SL_PCT/100) if p["side"]=="BUY" else reference*(1+SL_PCT/100)
+            p["risk"]=abs(reference-initial)
+            if p["tag"]=="INITIAL SL":p["sl"]=initial
+            p["planned_basis"]=True
+            save(st)
+            log.info("Existing position migrated to planned breakout reference %.2f", reference)
         manage(st,q,bars,day)
         if st.get("position"):
             live_pnl(st,q)
     elif rng and st.get("traded_date")!=day.isoformat() and END<=n.hour<CLOSE:
         hi,lo=rng
         if float(q["ask"])>=hi:
-            open_signal(st,"BUY",float(q["ask"]),day)
+            open_signal(st,"BUY",hi,day)
         elif float(q["bid"])<=lo:
-            open_signal(st,"SELL",float(q["bid"]),day)
+            open_signal(st,"SELL",lo,day)
         else:
             waiting_update(st,q,hi,lo)
     save(st)
@@ -274,8 +284,8 @@ def main():
                 manage(st,q,bars,day);live_pnl(st,q)
             elif rng and st.get("traded_date")!=day.isoformat() and END<=n.hour<CLOSE:
                 hi,lo=rng
-                if float(q["ask"])>=hi:open_signal(st,"BUY",float(q["ask"]),day)
-                elif float(q["bid"])<=lo:open_signal(st,"SELL",float(q["bid"]),day)
+                if float(q["ask"])>=hi:open_signal(st,"BUY",hi,day)
+                elif float(q["bid"])<=lo:open_signal(st,"SELL",lo,day)
             time.sleep(POLL)
         except KeyboardInterrupt:
             log.info("Stopped")
