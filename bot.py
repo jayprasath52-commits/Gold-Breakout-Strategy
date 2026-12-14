@@ -188,11 +188,19 @@ def manage(st,q,bars,day):
 
 def live_pnl(st,q):
     p=st.get("position")
-    if not p or time.time()-p.get("last_pnl",0)<PNL_EVERY:return
+    if not p or int(time.time()//PNL_EVERY)==int(p.get("last_pnl",0)//PNL_EVERY):return
     value=pnl(p,float(q["mid"]));p["last_pnl"]=time.time();save(st)
     money=("$" + f"{value:,.2f}")
     send(f"📊 XAUUSD LIVE P&L | 30M\nDirection: {p['side']}\nCurrent price: {fmt(float(q['mid']))}\n"
          f"Floating estimated P&L: {money}\nActive SL: {fmt(p['sl'])} ({p['tag']})\nLot reference: {LOTS:g}")
+
+def waiting_update(st,q,hi,lo):
+    slot=int(time.time()//PNL_EVERY)
+    if st.get("last_wait_slot")==slot:return
+    px=float(q["mid"])
+    send(f"⏳ XAUUSD WAITING FOR ENTRY | M30 | GMT+3\nCurrent price: {fmt(px)}\nBUY breakout: {fmt(hi)}\nSELL breakout: {fmt(lo)}\nStatus: No entry yet")
+    st["last_wait_slot"]=slot
+    save(st)
 
 def run_once():
     """Run one scheduled monitoring cycle; state is restored between GitHub Actions runs."""
@@ -200,6 +208,9 @@ def run_once():
         raise SystemExit("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID as repository Actions secrets")
     if not START<END<CLOSE:
         raise SystemExit("Require range start < range end < close hour")
+    if localnow().weekday()>=5:
+        log.info("Weekend: monitoring skipped")
+        return
     st=load()
     q=get_quote()
     bars=get_bars()
@@ -223,6 +234,8 @@ def run_once():
             open_signal(st,"BUY",float(q["ask"]),day)
         elif float(q["bid"])<=lo:
             open_signal(st,"SELL",float(q["bid"]),day)
+        else:
+            waiting_update(st,q,hi,lo)
     save(st)
     log.info("Scheduled check completed at %s GMT+3; range=%s; position=%s",
              n.strftime("%Y-%m-%d %H:%M:%S"), bool(rng), bool(st.get("position")))
