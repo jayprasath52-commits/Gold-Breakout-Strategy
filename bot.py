@@ -192,8 +192,9 @@ def live_pnl(st,q):
     if not p or int(time.time()//PNL_EVERY)==int(p.get("last_pnl",0)//PNL_EVERY):return
     value=pnl(p,float(q["mid"]));p["last_pnl"]=time.time();save(st)
     money=("$" + f"{value:,.2f}")
-    send(f"📊 XAUUSD LIVE P&L | 30M\nDirection: {p['side']}\nReference entry: {fmt(p['entry'])}\nCurrent price: {fmt(float(q['mid']))}\n"
-         f"Floating estimated P&L: {money}\nActive SL: {fmt(p['sl'])} ({p['tag']})\nLot reference: {LOTS:g}")
+    send(f"📊 XAUUSD LIVE P&L {money} | 30M\nDirection: {p['side']}\n"
+         f"Floating estimated P&L: {money}\nActive SL: {fmt(p['sl'])} ({p['tag']})\n"
+         f"Reference entry: {fmt(p['entry'])}\nCurrent price: {fmt(float(q['mid']))}\nLot reference: {LOTS:g}")
 
 def waiting_update(st,q,hi,lo):
     slot=int(time.time()//PNL_EVERY)
