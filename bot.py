@@ -70,21 +70,16 @@ def expected_range_slots(day):
     return expected
 
 def get_range_status(bars,day):
-    """Build range from real candles; Monday permits a leading reopening gap."""
-    expected=expected_range_slots(day)
+    """Use all available closed M30 candles in the fixed session; no minimum count."""
     by_time={b["_dt"]:b for b in bars
              if b["_dt"].date()==day and START<=b["_dt"].hour<END
-             and (b["_dt"].hour,b["_dt"].minute) not in SKIP_RANGE_TIMES}
-    # Monday weekly reopening: allow only a leading gap, never internal or trailing gaps.
-    if day.weekday()==0 and by_time:
-        first=min(by_time)
-        expected=[t for t in expected if t>=first]
-        log.info("Monday range starts at first observed candle %s GMT+3", first.strftime("%H:%M"))
-    missing=[t for t in expected if t not in by_time]
-    log.info("Range validation %s: received=%d required=%d missing=%s", day, len(expected)-len(missing), len(expected), ",".join(t.strftime("%H:%M") for t in missing) or "none")
-    if missing or not expected:
-        return None,len(expected)-len(missing),missing
-    rr=[by_time[t] for t in expected]
+             and b["_dt"].minute in (0,30)
+             and b["_dt"]+timedelta(minutes=30)<=localnow()}
+    rr=list(by_time.values())
+    log.info("Range validation %s: available=%d slots=%s", day, len(rr),
+             ",".join(t.strftime("%H:%M") for t in sorted(by_time)) or "none")
+    if not rr:
+        return None,0,expected_range_slots(day)
     return (max(float(x["high"]) for x in rr),
             min(float(x["low"]) for x in rr)),len(rr),[]
 
@@ -101,7 +96,7 @@ def notify_incomplete_range(st,day,count,missing):
     send(f"⚠️ XAUUSD RANGE DATA INCOMPLETE | M30 | GMT+3\\nDate: {day}\\n"
          f"Received {count}/{expected_count} required closed candles for {START:02d}:00–{END:02d}:00.\\n"
          f"Missing required candle starts: {missing_text or 'unknown'}.\\n"
-         "The configured 01:30 candle is excluded; no candle is fabricated.")
+         "No available closed range candles; no candle is fabricated.")
     st["range_warning_sent"]=day.isoformat()
     save(st)
 
